@@ -1,0 +1,9 @@
+-e ./Kokoro-Vietnamese-main
+transformers>=4.48,<5
+soundfile
+vig2p>=0.1.0
+faster-whisper
+deep-translator
+paddleocr
+opencv-python
+PySide6>=6.7,<7

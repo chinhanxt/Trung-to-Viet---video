@@ -1,0 +1,11 @@
+{
+  "default_source_language": "zh",
+  "default_target_language": "vi",
+  "default_whisper_model": "small",
+  "audio_mix_mode": "mute_source",
+  "source_volume": 0.0,
+  "voice_presets": [
+    "v1",
+    "v2"
+  ]
+}
