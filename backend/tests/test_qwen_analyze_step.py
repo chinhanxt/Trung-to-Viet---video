@@ -8,6 +8,34 @@ from ai_dubbing_worker.steps.qwen_analyze import analyze_segments_with_qwen
 
 
 class QwenAnalyzeStepTest(unittest.TestCase):
+    def test_english_source_is_described_in_qwen_prompt(self) -> None:
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return b'{"choices":[{"message":{"content":"{\\"segments\\":[]}"}}]}'
+
+        def fake_urlopen(request, timeout):
+            captured["payload"] = json.loads(request.data.decode("utf-8"))
+            return FakeResponse()
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            analyze_segments_with_qwen(
+                [Segment(id=1, start=0.0, end=1.0, source_text="Hello")],
+                api_key="test-key",
+                source_language="en",
+            )
+
+        system_prompt = captured["payload"]["messages"][0]["content"]
+        self.assertIn("tiếng Anh sang tiếng Việt", system_prompt)
+        self.assertNotIn("tiếng Trung sang Việt", system_prompt)
+
     def test_analyze_segments_with_qwen_maps_translation_and_proper_names(self) -> None:
         class FakeResponse:
             def __enter__(self):

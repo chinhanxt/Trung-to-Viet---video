@@ -1,0 +1,40 @@
+TRUNG VIỆT VIDEP - HƯỚNG DẪN BẢN THỬ NGHIỆM WINDOWS
+====================================================
+
+1. CÀI ĐẶT
+
+- Mở TrungVietViDep-Setup.exe.
+- Đây là bản thử nghiệm chưa ký số. Nếu SmartScreen hiện cảnh báo, chọn
+  "More info" rồi "Run anyway".
+- Không cần quyền Administrator và bộ cài không tạo shortcut.
+- Cài đặt lần đầu cần Internet, có thể tải vài GB và mất khá lâu.
+- Khi hoàn tất, chọn "Chạy ứng dụng".
+
+2. MỞ LẠI ỨNG DỤNG
+
+Mở thư mục:
+  %LOCALAPPDATA%\TrungVietViDep
+
+Sau đó chạy:
+  TrungVietViDep.exe
+
+3. SỬ DỤNG
+
+- Chọn video nguồn.
+- Chọn ngôn ngữ, giọng đọc và CPU hoặc GPU trên giao diện.
+- Chỉ chọn GPU khi máy có NVIDIA và driver tương thích. Nếu GPU báo lỗi,
+  chuyển sang CPU rồi chạy lại.
+- Bấm "Phân tích", kiểm tra/chỉnh timeline, sau đó bấm "Render".
+- Video kết quả nằm trong thư mục output của ứng dụng.
+
+4. XỬ LÝ LỖI
+
+- Lỗi cài đặt: xem logs\setup.log.
+- Lỗi mở ứng dụng: xem logs\launcher.log.
+- Có thể chạy lại chính file Setup.exe để sửa runtime bị thiếu.
+- Dịch Google/Qwen và tải model lần đầu cần kết nối Internet.
+
+5. GỠ CÀI ĐẶT
+
+Vào Windows Settings > Apps > Installed apps, tìm "Trung Việt ViDep" và
+chọn Uninstall. Bộ gỡ cài đặt sẽ hỏi trước khi xóa video trong output.

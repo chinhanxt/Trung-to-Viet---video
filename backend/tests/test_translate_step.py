@@ -9,6 +9,34 @@ from ai_dubbing_worker.steps.translate import translate_segments_to_vietnamese
 
 
 class TranslateStepTest(unittest.TestCase):
+    def test_english_translation_uses_english_source_and_distinct_cache_key(self) -> None:
+        created = []
+
+        class FakeTranslator:
+            def __init__(self, source, target):
+                created.append((source, target))
+
+            def translate(self, text):
+                return "Xin chào"
+
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            cache_path = Path(raw_tmp) / "translation_cache.json"
+            previous = sys.modules.get("deep_translator")
+            sys.modules["deep_translator"] = types.SimpleNamespace(GoogleTranslator=FakeTranslator)
+            try:
+                translate_segments_to_vietnamese(
+                    [Segment(id=1, start=0.0, end=1.0, source_text="Hello")],
+                    cache_path=cache_path,
+                    source_language="en",
+                )
+            finally:
+                _restore_module("deep_translator", previous)
+
+            cache_text = cache_path.read_text(encoding="utf-8")
+
+        self.assertEqual(created, [("en", "vi")])
+        self.assertIn("google-en-vi-v2:Hello", cache_text)
+
     def test_translate_segments_preserves_plain_translator_output(self) -> None:
         class FakeTranslator:
             def __init__(self, source, target):

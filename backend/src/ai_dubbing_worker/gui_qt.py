@@ -48,6 +48,7 @@ from ai_dubbing_worker.config import AppConfig
 from ai_dubbing_worker.gui_state import (
     DEVICES,
     RVC_OPTIONS,
+    SOURCE_LANGUAGE_OPTIONS,
     VOICE_OPTIONS,
     WHISPER_MODELS,
     GuiOptions,
@@ -955,7 +956,13 @@ class DubbingQtWindow(QMainWindow):
         layout.addWidget(self._section_label("Giọng đọc"))
         self.voice_combo = self._combo(layout, "Giọng Kokoro tiếng Việt", [(item.value, item.label) for item in VOICE_OPTIONS], "diem_trinh")
         self.rvc_combo = self._combo(layout, "Phong cách", [(item.value, item.label) for item in RVC_OPTIONS], "none")
-        self.whisper_combo = self._combo(layout, "Mô hình nhận diện tiếng Trung (ASR)", [(item, item) for item in WHISPER_MODELS], "small")
+        self.source_language_combo = self._combo(
+            layout,
+            "Ngôn ngữ đầu vào",
+            [(item.value, item.label) for item in SOURCE_LANGUAGE_OPTIONS],
+            "zh",
+        )
+        self.whisper_combo = self._combo(layout, "Mô hình nhận diện (ASR)", [(item, item) for item in WHISPER_MODELS], "small")
         layout.addWidget(QLabel("Thiết bị xử lý"))
         device_row = QHBoxLayout()
         self.cpu_radio = QRadioButton("CPU")
@@ -1309,6 +1316,7 @@ class DubbingQtWindow(QMainWindow):
             input_video=input_path,
             output_folder=self._output_folder(),
             whisper_model=str(self.whisper_combo.currentData()),
+            source_language=str(self.source_language_combo.currentData()),
             rvc_voice=str(self.rvc_combo.currentData()),
             tts_voice=str(self.voice_combo.currentData()),
             device="cuda" if self.cuda_radio.isChecked() else "cpu",

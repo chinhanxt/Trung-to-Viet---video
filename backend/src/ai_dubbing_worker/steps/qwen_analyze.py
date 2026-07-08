@@ -15,6 +15,7 @@ DEFAULT_QWEN_MODEL = "qwen-plus"
 
 def analyze_segments_with_qwen(
     segments: list[Segment],
+    source_language: str = "zh",
     api_key: str | None = None,
     base_url: str | None = None,
     model: str | None = None,
@@ -35,6 +36,7 @@ def analyze_segments_with_qwen(
         analyzed.extend(
             _analyze_batch(
                 batch=batch,
+                source_language=source_language,
                 api_key=resolved_key,
                 base_url=base_url or os.environ.get("QWEN_BASE_URL") or DEFAULT_QWEN_BASE_URL,
                 model=model or os.environ.get("QWEN_MODEL") or DEFAULT_QWEN_MODEL,
@@ -43,7 +45,13 @@ def analyze_segments_with_qwen(
     return analyzed
 
 
-def _analyze_batch(batch: list[Segment], api_key: str, base_url: str, model: str) -> list[Segment]:
+def _analyze_batch(
+    batch: list[Segment],
+    source_language: str,
+    api_key: str,
+    base_url: str,
+    model: str,
+) -> list[Segment]:
     payload = {
         "model": model,
         "temperature": 0.1,
@@ -52,7 +60,8 @@ def _analyze_batch(batch: list[Segment], api_key: str, base_url: str, model: str
             {
                 "role": "system",
                 "content": (
-                    "Bạn là biên tập viên lồng tiếng Trung sang Việt. "
+                    f"Bạn là biên tập viên lồng tiếng {_source_language_label(source_language)} "
+                    "sang tiếng Việt. "
                     "Hãy dịch sát nghĩa, tự nhiên, giữ ngữ cảnh hội thoại. "
                     "Phát hiện tên riêng/biệt danh/địa danh/tên nhân vật và trả tên riêng dạng tiếng Việt dễ đọc. "
                     "Không thêm văn phong cổ trang nếu câu gốc không có."
@@ -116,3 +125,10 @@ def _analyze_batch(batch: list[Segment], api_key: str, base_url: str, model: str
             )
         )
     return output
+
+
+def _source_language_label(source_language: str) -> str:
+    return {
+        "zh": "tiếng Trung",
+        "en": "tiếng Anh",
+    }.get(source_language, f"ngôn ngữ mã {source_language}")

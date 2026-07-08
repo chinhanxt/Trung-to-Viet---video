@@ -27,6 +27,7 @@ class GuiOptions:
     rvc_voice: str
     tts_voice: str
     device: str
+    source_language: str = "zh"
     enable_ocr: bool = False
     force_long_video: bool = False
     keep_source_audio: bool = False
@@ -61,6 +62,11 @@ RVC_OPTIONS = [
 ]
 
 WHISPER_MODELS = ["tiny", "small", "medium", "large-v3"]
+SOURCE_LANGUAGE_OPTIONS = [
+    VoiceOption("zh", "Tiếng Trung"),
+    VoiceOption("en", "Tiếng Anh"),
+    VoiceOption("auto", "Tự động"),
+]
 DEVICES = ["cpu", "cuda"]
 
 
@@ -74,6 +80,7 @@ def build_dubbing_request(options: GuiOptions, project_root: Path) -> DubbingReq
     return DubbingRequest(
         input_video=options.input_video,
         whisper_model=options.whisper_model,
+        source_language=options.source_language,
         rvc_voice=options.rvc_voice,
         enable_ocr=options.enable_ocr,
         output_folder=options.output_folder,

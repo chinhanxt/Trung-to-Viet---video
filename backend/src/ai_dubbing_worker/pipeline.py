@@ -23,7 +23,7 @@ from ai_dubbing_worker.steps.align import (
     assemble_timeline_audio,
     stretch_wav_to_duration,
 )
-from ai_dubbing_worker.steps.asr import AsrRequest, transcribe_with_faster_whisper
+from ai_dubbing_worker.steps.asr import AsrRequest, AsrResult, transcribe_with_faster_whisper
 from ai_dubbing_worker.steps.audio_extract import AudioExtractRequest, extract_source_audio
 from ai_dubbing_worker.steps.ocr import OcrRequest, extract_hardsub_segments, merge_ocr_with_asr
 from ai_dubbing_worker.steps.render import RenderRequest, render_dubbed_video
@@ -39,6 +39,7 @@ class DubbingRequest:
     rvc_voice: str
     enable_ocr: bool
     output_folder: Path
+    source_language: str = "zh"
     force_long_video: bool = False
     long_video_chunk_seconds: int = 600
     tts_voice: str = "diem_trinh"
@@ -65,6 +66,14 @@ class AnalysisResult:
     input_video: Path
     segments: list[Segment]
     chunks: list[VideoChunk] = field(default_factory=list)
+    requested_source_language: str = "zh"
+    resolved_source_language: str = "zh"
+
+
+@dataclass(frozen=True)
+class _AnalyzedSegments:
+    segments: list[Segment]
+    source_language: str
 
 
 @dataclass(frozen=True)
@@ -113,20 +122,28 @@ def run_analysis(
     for path in (job_dir, output_folder):
         path.mkdir(parents=True, exist_ok=True)
 
-    translated_segments = _analyze_video_segments(
+    analyzed = _analyze_video_segments(
         request=request,
         config=config,
         job_dir=job_dir,
         input_video=request.input_video,
     )
-    _write_analysis_manifest(job_dir, job_id, request, translated_segments)
+    _write_analysis_manifest(
+        job_dir,
+        job_id,
+        request,
+        analyzed.segments,
+        resolved_source_language=analyzed.source_language,
+    )
     return AnalysisResult(
         job_id=job_id,
         status="analyzed",
         job_dir=job_dir,
         input_video=request.input_video,
-        segments=translated_segments,
+        segments=analyzed.segments,
         chunks=[],
+        requested_source_language=request.source_language,
+        resolved_source_language=analyzed.source_language,
     )
 
 
@@ -211,6 +228,7 @@ def _run_long_video_analysis(
     merged_segments: list[Segment] = []
     completed_chunks: list[VideoChunk] = []
     next_segment_id = 1
+    resolved_source_language: str | None = None
     for plan, chunk_path in zip(plans, chunk_paths):
         _emit_progress(
             progress_callback,
@@ -224,12 +242,19 @@ def _run_long_video_analysis(
         )
         chunk_work_dir = job_dir / "chunks" / f"{plan.index:04d}"
         try:
-            local_segments = _analyze_video_segments(
-                request=request,
+            chunk_request = (
+                replace(request, source_language=resolved_source_language)
+                if request.source_language == "auto" and resolved_source_language
+                else request
+            )
+            analyzed = _analyze_video_segments(
+                request=chunk_request,
                 config=config,
                 job_dir=chunk_work_dir,
                 input_video=chunk_path,
             )
+            if resolved_source_language is None:
+                resolved_source_language = analyzed.source_language
         except Exception as exc:
             failed_chunk = VideoChunk(
                 index=plan.index,
@@ -254,7 +279,7 @@ def _run_long_video_analysis(
             )
             raise
         offset_segments = _offset_segments(
-            local_segments,
+            analyzed.segments,
             time_offset=plan.start,
             next_segment_id=next_segment_id,
         )
@@ -273,7 +298,15 @@ def _run_long_video_analysis(
         _write_chunks(job_dir, completed_chunks + chunks[len(completed_chunks) :])
 
     _write_json(job_dir / "translated_vi.json", [segment.to_dict() for segment in merged_segments])
-    _write_analysis_manifest(job_dir, job_id, request, merged_segments, completed_chunks)
+    resolved_source_language = resolved_source_language or request.source_language
+    _write_analysis_manifest(
+        job_dir,
+        job_id,
+        request,
+        merged_segments,
+        completed_chunks,
+        resolved_source_language=resolved_source_language,
+    )
     _emit_progress(
         progress_callback,
         "analyze",
@@ -291,6 +324,8 @@ def _run_long_video_analysis(
         input_video=request.input_video,
         segments=merged_segments,
         chunks=completed_chunks,
+        requested_source_language=request.source_language,
+        resolved_source_language=resolved_source_language,
     )
 
 
@@ -414,7 +449,7 @@ def _analyze_video_segments(
     config: AppConfig,
     job_dir: Path,
     input_video: Path,
-) -> list[Segment]:
+) -> _AnalyzedSegments:
     job_dir.mkdir(parents=True, exist_ok=True)
     source_audio = extract_source_audio(
         AudioExtractRequest(
@@ -423,15 +458,22 @@ def _analyze_video_segments(
             ffmpeg_path=_packaged_tool(config, "ffmpeg"),
         )
     )
-    segments = transcribe_with_faster_whisper(
+    asr_output = transcribe_with_faster_whisper(
         AsrRequest(
             audio_path=source_audio,
             model_name=request.whisper_model,
-            language=config.default_source_language,
+            language=request.source_language,
             device=request.asr_device,
             compute_type=request.asr_compute_type,
         )
     )
+    if isinstance(asr_output, AsrResult):
+        segments = asr_output.segments
+        resolved_source_language = asr_output.language
+    else:
+        # Preserve compatibility with integrations that still return the legacy segment list.
+        segments = asr_output
+        resolved_source_language = request.source_language
     _write_json(job_dir / "segments_asr.json", [segment.to_dict() for segment in segments])
     ocr_segments = (
         extract_hardsub_segments(OcrRequest(input_video=input_video, segments=segments))
@@ -446,12 +488,16 @@ def _analyze_video_segments(
         merged_segments,
         cache_path=config.paths.cache_dir / "translation_cache.json",
         provider=request.translation_provider,
+        source_language=resolved_source_language,
     )
     _write_json(
         job_dir / "translated_vi.json",
         [segment.to_dict() for segment in translated_segments],
     )
-    return translated_segments
+    return _AnalyzedSegments(
+        segments=translated_segments,
+        source_language=resolved_source_language,
+    )
 
 
 def _render_segments_to_video(
@@ -706,6 +752,7 @@ def _write_analysis_manifest(
     request: DubbingRequest,
     segments: list[Segment],
     chunks: list[VideoChunk] | None = None,
+    resolved_source_language: str | None = None,
 ) -> None:
     manifest = {
         "job_id": job_id,
@@ -713,6 +760,8 @@ def _write_analysis_manifest(
         "created_at": datetime.now(timezone.utc).isoformat(),
         "input_video": str(request.input_video),
         "request": _request_to_manifest(request),
+        "requested_source_language": request.source_language,
+        "resolved_source_language": resolved_source_language or request.source_language,
         "segments": [segment.to_dict() for segment in segments],
         "chunks": [chunk.to_dict() for chunk in chunks or []],
     }

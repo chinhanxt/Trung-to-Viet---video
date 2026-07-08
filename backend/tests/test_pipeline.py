@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,9 +7,62 @@ from unittest.mock import patch
 from ai_dubbing_worker.config import AppConfig
 from ai_dubbing_worker.models import Segment
 from ai_dubbing_worker.pipeline import DubbingRequest, run_dry_pipeline, run_pipeline
+from ai_dubbing_worker.steps.asr import AsrResult
 
 
 class PipelineTest(unittest.TestCase):
+    def test_auto_source_language_flows_from_whisper_to_translation_and_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp_path = Path(raw_tmp)
+            video = tmp_path / "input.mp4"
+            video.write_bytes(b"video")
+            config = AppConfig.from_project_root(tmp_path)
+            translated_languages = []
+
+            def fake_extract(request):
+                request.output_audio.write_bytes(b"wav")
+                return request.output_audio
+
+            def fake_translate(segments, **kwargs):
+                translated_languages.append(kwargs["source_language"])
+                return segments
+
+            with (
+                patch("ai_dubbing_worker.pipeline.extract_source_audio", side_effect=fake_extract),
+                patch(
+                    "ai_dubbing_worker.pipeline.transcribe_with_faster_whisper",
+                    return_value=AsrResult(
+                        segments=[Segment(id=1, start=0.0, end=1.0, source_text="Hello")],
+                        language="en",
+                    ),
+                ) as transcribe,
+                patch(
+                    "ai_dubbing_worker.pipeline.translate_segments_to_vietnamese",
+                    side_effect=fake_translate,
+                ),
+            ):
+                from ai_dubbing_worker.pipeline import run_analysis
+
+                result = run_analysis(
+                    DubbingRequest(
+                        input_video=video,
+                        whisper_model="small",
+                        rvc_voice="none",
+                        enable_ocr=False,
+                        output_folder=tmp_path / "output",
+                        source_language="auto",
+                    ),
+                    config=config,
+                )
+
+            self.assertEqual(transcribe.call_args.args[0].language, "auto")
+            self.assertEqual(translated_languages, ["en"])
+            self.assertEqual(result.requested_source_language, "auto")
+            self.assertEqual(result.resolved_source_language, "en")
+            manifest = json.loads((result.job_dir / "analysis_manifest.json").read_text("utf-8"))
+            self.assertEqual(manifest["requested_source_language"], "auto")
+            self.assertEqual(manifest["resolved_source_language"], "en")
+
     def test_dry_pipeline_creates_job_workspace_and_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as raw_tmp:
             tmp_path = Path(raw_tmp)
@@ -348,8 +402,21 @@ class PipelineTest(unittest.TestCase):
                 request.output_audio.write_bytes(b"wav")
                 return request.output_audio
 
+            asr_languages = []
+
             def fake_transcribe(request):
-                return [Segment(id=1, start=0.0, end=1.0, source_text=request.audio_path.parent.name)]
+                asr_languages.append(request.language)
+                return AsrResult(
+                    segments=[
+                        Segment(
+                            id=1,
+                            start=0.0,
+                            end=1.0,
+                            source_text=request.audio_path.parent.name,
+                        )
+                    ],
+                    language="en",
+                )
 
             def fake_translate(segments, **_kwargs):
                 return [
@@ -383,6 +450,7 @@ class PipelineTest(unittest.TestCase):
                         output_folder=tmp_path / "output",
                         force_long_video=True,
                         long_video_chunk_seconds=600,
+                        source_language="auto",
                     ),
                     config=config,
                     progress_callback=progress_events.append,
@@ -394,6 +462,8 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual([segment.start for segment in result.segments], [0.0, 600.0, 1200.0])
             self.assertTrue((result.job_dir / "long_video_chunks.json").exists())
             self.assertIn("analyze", [event.step for event in progress_events])
+            self.assertEqual(asr_languages, ["auto", "en", "en"])
+            self.assertEqual(result.resolved_source_language, "en")
 
     def test_long_video_render_renders_chunks_and_concats_final_video(self) -> None:
         with tempfile.TemporaryDirectory() as raw_tmp:

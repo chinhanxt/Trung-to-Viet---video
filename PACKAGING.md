@@ -1,173 +1,101 @@
-# Huong dan dong goi tool giao khach
+# Đóng gói bộ cài Windows
 
-Tai lieu nay ghi lai cach dong goi ban Python GUI portable de khach co the giai nen va chay tren may cong cong, vi du may quan net.
+Đường phát hành thử nghiệm là một file `TrungVietViDep-Setup.exe` unsigned, cài
+theo user vào `%LOCALAPPDATA%\TrungVietViDep`. Bộ cài không yêu cầu Admin và
+không tạo shortcut.
 
-## Ket luan dong goi
+## Thành phần
 
-Du an da bo Tauri/React. Huong dong goi chinh la Python portable folder/zip voi PySide6/Qt GUI:
+- `packaging/windows/Launcher.cs`: launcher không hiện cửa sổ console.
+- `packaging/windows/install-runtime.ps1`: cài Python, dependency và FFmpeg.
+- `packaging/windows/self_check.py`: kiểm tra runtime sau cài đặt.
+- `packaging/windows/installer.iss`: cấu hình Inno Setup.
+- `packaging/windows/build.ps1`: build launcher và Setup.exe trên Windows.
+- `.github/workflows/build-windows-installer.yml`: Windows CI chính thức.
 
-```text
-AI-Dubbing-Portable.zip
-  AI-Dubbing-Portable/
-    run.bat
-    config.json
-    runtime/
-      python/
-        python.exe
-        Lib/
-        Scripts/
-    backend/
-    Kokoro-Vietnamese-main/
-    tools/
-      Retrieval-based-Voice-Conversion-WebUI/
-      rvc_webui_infer.py
-    RVC/
-      v1.pth
-      v1.index
-      v2.pth
-      v2.index
-    bin/
-      ffmpeg.exe
-      ffprobe.exe
-    cache/
-    output/
-    logs/
-```
+Runtime dùng Python 3.11 do `uv` quản lý riêng trong thư mục cài. PyTorch CUDA
+được cài để cùng một bản hỗ trợ cả CPU và NVIDIA GPU; chế độ được chọn trong Qt.
 
-Khach chi can giai nen zip va chay `run.bat`.
+## Asset bundle riêng
 
-## Nguyen tac cho may quan net
-
-- Khong yeu cau quyen admin.
-- Khong can Node, Rust, Tauri, npm hay cargo.
-- Khong phu thuoc Python/FFmpeg co san tren may.
-- Khong ghi file vao `C:\Program Files`.
-- Khong sua registry, khong cai service.
-- Chi ghi vao `cache/`, `output/`, `logs/` trong folder portable.
-- Mac dinh nen co CPU fallback. CUDA chi bat neu may co NVIDIA driver phu hop.
-- Khong nhung API key, token, cookie vao app giao khach.
-
-## Viec can chuan hoa truoc ban giao
-
-1. Pin dependency trong `backend/requirements-kokoro.txt`.
-2. Build runtime tren Windows dung Python version muc tieu.
-3. Bo sung `bin/ffmpeg.exe` va `bin/ffprobe.exe`.
-4. Test ca CPU mode va GPU mode neu co may NVIDIA.
-5. Neu dung API/key dich, chuyen key len backend server rieng thay vi de trong app.
-
-## Quy trinh build Windows portable
-
-1. Tao folder build sach:
-
-```bat
-mkdir AI-Dubbing-Portable
-cd AI-Dubbing-Portable
-mkdir runtime backend Kokoro-Vietnamese-main tools RVC bin cache output logs
-```
-
-2. Dat Python portable vao:
+Các thư mục/model sau đang bị loại khỏi git và bắt buộc phải có khi build:
 
 ```text
-runtime/python/python.exe
-runtime/python/Lib/site-packages/
-```
-
-GUI mac dinh dung PySide6/Qt, nen runtime portable can cai `PySide6`. Tkinter chi la fallback khi set `AI_DUBBING_GUI=tk`.
-
-Neu test tren Ubuntu/Linux, cai them:
-
-```bash
-sudo apt install libxcb-cursor0
-```
-
-3. Copy source can chay:
-
-```text
-backend/
 Kokoro-Vietnamese-main/
-tools/rvc_webui_infer.py
 tools/Retrieval-based-Voice-Conversion-WebUI/
-RVC/
-config.json
+RVC/v1.pth
+RVC/v1.index
+RVC/v2.pth
+RVC/v2.index
 ```
 
-4. Cai dependency vao runtime:
+Khi build CI, nén đúng cấu trúc trên thành ZIP, tải lên nơi HTTPS riêng và đặt
+repository secret `WINDOWS_ASSET_BUNDLE_URL` bằng URL tải trực tiếp. Không đặt
+API key, token hoặc credential bên trong ZIP hay installer.
 
-```bat
-runtime\python\python.exe -m pip install -r backend\requirements-kokoro.txt
+## Build trên máy Windows
+
+Yêu cầu:
+
+- Windows 10/11 x64
+- Python 3.11 trên PATH (chỉ dùng cho validator)
+- Inno Setup 6
+- Asset bundle đã giải nén vào repository
+
+Chạy:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\packaging\windows\build.ps1
 ```
 
-Neu build GPU, cai dung torch/CUDA wheel phu hop voi driver may dich. Neu khong chac, build ban CPU truoc.
-
-5. Copy binary ngoai:
+Kết quả:
 
 ```text
-bin/ffmpeg.exe
-bin/ffprobe.exe
+dist/windows/TrungVietViDep-Setup.exe
+dist/windows/TrungVietViDep-Setup.exe.sha256
 ```
 
-6. Tao `run.bat`:
+Chỉ kiểm tra source, không build native:
 
-```bat
-@echo off
-setlocal
-cd /d "%~dp0"
-set PYTHONPATH=%CD%\backend\src
-"%CD%\runtime\python\python.exe" -m ai_dubbing_worker.gui
-pause
+```powershell
+.\packaging\windows\build.ps1 -SourceOnly
 ```
 
-7. Nen loai khoi zip:
+## Build bằng GitHub Actions
+
+1. Cấu hình secret `WINDOWS_ASSET_BUNDLE_URL`.
+2. Mở Actions > **Build Windows installer** > **Run workflow**.
+3. Bật `full_smoke` khi muốn CI cài toàn bộ dependency, chạy self-check và gỡ cài đặt.
+4. Tải artifact `TrungVietViDep-Windows-Installer`.
+
+Workflow dùng runner Windows thật để compile C# launcher và Inno Setup. Linux
+chỉ kiểm tra source; không được coi một file chưa qua Windows workflow là bản giao khách.
+
+## Kiểm thử trên Windows sạch
+
+Nên dùng Windows Sandbox hoặc máy ảo:
+
+1. So SHA-256 của Setup.exe với file `.sha256`.
+2. Mở installer; với bản unsigned chọn SmartScreen **More info > Run anyway**.
+3. Xác nhận không yêu cầu Admin và không tạo Desktop/Start Menu shortcut.
+4. Chờ provisioning hoàn tất; kiểm tra `%LOCALAPPDATA%\TrungVietViDep\logs\setup.log`.
+5. Mở `TrungVietViDep.exe`.
+6. Test CPU với video ngắn.
+7. Trên máy NVIDIA, test GPU và xác nhận `torch.cuda.is_available()` là `true`.
+8. Test đường dẫn video có dấu tiếng Việt và khoảng trắng.
+9. Test luồng Phân tích > sửa timeline > Render.
+10. Gỡ trong Settings > Apps; kiểm tra câu hỏi giữ/xóa thư mục output.
+
+## Hành vi tải lần đầu
+
+Setup tải Python, CUDA PyTorch, dependency và FFmpeg qua Internet. Quá trình có
+thể tốn vài GB và kéo dài tùy mạng. Whisper và Kokoro có thể tải model từ
+Hugging Face trong lần sử dụng đầu tiên. Log lỗi:
 
 ```text
-.venv/
-node_modules/
-desktop/
-frontend/
-cache cu/
-output cu/
-__pycache__/
-*.pyc
+%LOCALAPPDATA%\TrungVietViDep\logs\setup.log
+%LOCALAPPDATA%\TrungVietViDep\logs\launcher.log
 ```
 
-## Checklist test truoc khi gui khach
-
-Test tren Windows sach hoac Windows Sandbox:
-
-- Giai nen zip vao `D:\AI-Dubbing-Portable`.
-- Chay `run.bat` khong can admin.
-- Chon video input tu Desktop/Downloads.
-- Bam `Phan tich`, co timeline hien ra.
-- Sua mot cau timeline, bam `Render`.
-- Output ghi duoc vao `output/`.
-- Nut mo video dau ra chay duoc.
-- `cache/` sinh job moi.
-- Neu tat mang, loi dich hien ro rang.
-- Neu khong co CUDA, chuyen CPU mode va app van chay hoac bao loi de hieu.
-- Xoa folder, giai nen lai, app van chay.
-- Test duong dan co space, vi du `D:\Tool Khach\AI-Dubbing-Portable`.
-
-## Ban giao nen gom
-
-```text
-AI-Dubbing-Portable.zip
-HUONG-DAN-SU-DUNG.txt
-CHANGELOG.txt
-```
-
-Huong dan cho khach chi can ngan gon:
-
-1. Giai nen zip.
-2. Chay `run.bat`.
-3. Chon video.
-4. Chon giong/style/thiet bi.
-5. Bam `Phan tich`.
-6. Chinh timeline neu can.
-7. Bam `Render`.
-8. Lay ket qua trong `output/`.
-
-## Ghi chu bao mat
-
-May quan net la moi truong khong dang tin. Khong bao gio dat secret quan trong trong app giao khach. Neu san pham can license, API key, tai khoan dich, hay quota, nen co backend/server rieng de xac thuc va xu ly secret.
-
-Neu khach chi can chay cuc bo offline thi chap nhan rui ro bi copy tool/model. Neu can chong copy nghiem tuc, dung ban client-server: may khach chi upload video, server cua minh xu ly AI va tra file ket qua.
+Không có code signing trong bản thử nghiệm nên cảnh báo SmartScreen là dự kiến.

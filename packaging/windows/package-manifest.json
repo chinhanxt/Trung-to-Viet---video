@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "application": {
+    "name": "Trung Việt ViDep",
+    "version": "0.1.0",
+    "publisher": "Trung Việt ViDep",
+    "executable": "TrungVietViDep.exe",
+    "install_dir": "TrungVietViDep"
+  },
+  "python": "3.11",
+  "uv": {
+    "version": "0.11.28",
+    "url": "https://github.com/astral-sh/uv/releases/download/0.11.28/uv-x86_64-pc-windows-msvc.zip",
+    "sha256": "0a23463216d09c6a72ff80ef5dc5a795f07dc1575cb84d24596c2f124a441b7b"
+  },
+  "ffmpeg": {
+    "version": "8.1.2",
+    "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.1.2-essentials_build.zip",
+    "sha256": "db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec"
+  },
+  "pytorch_index_url": "https://download.pytorch.org/whl/cu128",
+  "required_payload": [
+    "backend/pyproject.toml",
+    "backend/requirements-kokoro.txt",
+    "backend/src",
+    "tools/rvc_webui_infer.py"
+  ],
+  "required_local_assets": [
+    "Kokoro-Vietnamese-main",
+    "tools/Retrieval-based-Voice-Conversion-WebUI",
+    "RVC/v1.pth",
+    "RVC/v1.index",
+    "RVC/v2.pth",
+    "RVC/v2.index"
+  ]
+}

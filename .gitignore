@@ -10,6 +10,9 @@ output/
 logs/
 .kilocode/
 tmp/
+packaging/windows/work/
+packaging/windows/dist/
+dist/windows/
 models/*
 !models/README.md
 bin/*

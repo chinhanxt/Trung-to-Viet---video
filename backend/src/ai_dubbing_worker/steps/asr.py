@@ -15,7 +15,13 @@ class AsrRequest:
     compute_type: str = "int8"
 
 
-def transcribe_with_faster_whisper(request: AsrRequest) -> list[Segment]:
+@dataclass(frozen=True)
+class AsrResult:
+    segments: list[Segment]
+    language: str
+
+
+def transcribe_with_faster_whisper(request: AsrRequest) -> AsrResult:
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -28,7 +34,14 @@ def transcribe_with_faster_whisper(request: AsrRequest) -> list[Segment]:
         device=request.device,
         compute_type=request.compute_type,
     )
-    raw_segments, _info = model.transcribe(str(request.audio_path), language=request.language)
+    if request.language == "auto":
+        raw_segments, info = model.transcribe(str(request.audio_path))
+        resolved_language = str(getattr(info, "language", "")).strip().lower()
+        if not resolved_language:
+            raise RuntimeError("Whisper could not detect the video's primary language.")
+    else:
+        raw_segments, info = model.transcribe(str(request.audio_path), language=request.language)
+        resolved_language = request.language
     segments: list[Segment] = []
     for index, raw_segment in enumerate(raw_segments, start=1):
         text = raw_segment.text.strip()
@@ -42,4 +55,4 @@ def transcribe_with_faster_whisper(request: AsrRequest) -> list[Segment]:
                 source_text=text,
             )
         )
-    return segments
+    return AsrResult(segments=segments, language=resolved_language)

@@ -11,13 +11,14 @@ def translate_segments_to_vietnamese(
     segments: list[Segment],
     cache_path: Path | None = None,
     provider: str = "google",
+    source_language: str = "zh",
 ) -> list[Segment]:
     if not segments:
         return []
     if provider == "qwen":
         from ai_dubbing_worker.steps.qwen_analyze import analyze_segments_with_qwen
 
-        return analyze_segments_with_qwen(segments)
+        return analyze_segments_with_qwen(segments, source_language=source_language)
     if provider != "google":
         raise RuntimeError(f"Unknown translation provider: {provider}")
 
@@ -25,7 +26,8 @@ def translate_segments_to_vietnamese(
     missing_segments = [
         segment
         for segment in segments
-        if not segment.translated_text and _translation_cache_key(segment.source_text) not in cache
+        if not segment.translated_text
+        and _translation_cache_key(segment.source_text, source_language) not in cache
     ]
 
     translator = None
@@ -36,11 +38,11 @@ def translate_segments_to_vietnamese(
             raise RuntimeError(
                 "deep-translator is not installed. Install deep-translator before translation."
             ) from exc
-        translator = GoogleTranslator(source="zh-CN", target="vi")
+        translator = GoogleTranslator(source=_google_source_language(source_language), target="vi")
 
     translated: list[Segment] = []
     for segment in segments:
-        cache_key = _translation_cache_key(segment.source_text)
+        cache_key = _translation_cache_key(segment.source_text, source_language)
         if segment.translated_text:
             text = segment.translated_text
         elif cache_key in cache:
@@ -56,8 +58,12 @@ def translate_segments_to_vietnamese(
     return translated
 
 
-def _translation_cache_key(source_text: str) -> str:
-    return f"google-zh-CN-vi-v2:{source_text}"
+def _google_source_language(source_language: str) -> str:
+    return "zh-CN" if source_language == "zh" else source_language
+
+
+def _translation_cache_key(source_text: str, source_language: str = "zh") -> str:
+    return f"google-{_google_source_language(source_language)}-vi-v2:{source_text}"
 
 
 def _load_translation_cache(cache_path: Path | None) -> dict[str, str]:

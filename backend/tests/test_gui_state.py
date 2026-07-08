@@ -45,6 +45,7 @@ class GuiStateTest(unittest.TestCase):
             rvc_voice="v1",
             tts_voice="diem_trinh",
             device="cuda",
+            source_language="en",
             enable_ocr=True,
             force_long_video=True,
             keep_source_audio=True,
@@ -67,6 +68,21 @@ class GuiStateTest(unittest.TestCase):
         self.assertTrue(request.auto_ducking)
         self.assertEqual(request.duck_background_volume, 0.2)
         self.assertEqual(request.duck_voice_volume, 1.15)
+        self.assertEqual(request.source_language, "en")
+
+    def test_build_dubbing_request_defaults_to_chinese(self) -> None:
+        options = GuiOptions(
+            input_video=Path("input.mp4"),
+            output_folder=Path("output"),
+            whisper_model="small",
+            rvc_voice="none",
+            tts_voice="diem_trinh",
+            device="cpu",
+        )
+
+        request = build_dubbing_request(options, project_root=Path("/tool"))
+
+        self.assertEqual(request.source_language, "zh")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,8 @@
 
 Local Python desktop tool for turning Chinese videos into Vietnamese dubbed videos.
 
-The app now uses a portable-first Python Qt GUI instead of Tauri. This keeps packaging simpler for public/shared Windows machines: no Node, no Rust, no installer, and no admin permission needed.
+The app uses a Python Qt GUI instead of Tauri. The customer build is a per-user
+Windows online installer: no Node, no Rust, no administrator permission, and no shortcuts.
 
 ## Architecture
 
@@ -64,10 +65,21 @@ Or:
 make dev
 ```
 
+## Windows trial installer
+
+The native Windows build is produced by
+`.github/workflows/build-windows-installer.yml`. It creates one unsigned
+`TrungVietViDep-Setup.exe`, installs into `%LOCALAPPDATA%\TrungVietViDep`, and
+downloads the isolated Python/FFmpeg/AI runtime during setup. See
+[`PACKAGING.md`](PACKAGING.md) for the private asset-bundle layout, local build
+command, CI procedure, and clean-Windows checklist.
+
 The GUI keeps the previous workflow:
 
 1. Choose the source video.
-2. Choose Kokoro voice, RVC style, Whisper model, and CPU/GPU.
+2. Choose the input language (`Tiếng Trung`, `Tiếng Anh`, or `Tự động`), Kokoro voice,
+   RVC style, Whisper model, and CPU/GPU. Automatic mode detects one primary language
+   for the job; long videos keep the first detected language for every following chunk.
 3. Click `Phan tich`.
 4. Review/edit the timeline.
 5. Click `Render`.

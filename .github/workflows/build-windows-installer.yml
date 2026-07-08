@@ -1,0 +1,71 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_bundle_url:
+        description: Optional HTTPS URL for the private Windows asset bundle ZIP
+        required: false
+        type: string
+      full_smoke:
+        description: Install dependencies and run the installed self-check
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      WINDOWS_ASSET_BUNDLE_URL: ${{ inputs.asset_bundle_url || secrets.WINDOWS_ASSET_BUNDLE_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore private model and engine assets
+        shell: pwsh
+        run: |
+          if (-not $env:WINDOWS_ASSET_BUNDLE_URL) {
+            throw "Set workflow input asset_bundle_url or repository secret WINDOWS_ASSET_BUNDLE_URL."
+          }
+          Invoke-WebRequest -UseBasicParsing $env:WINDOWS_ASSET_BUNDLE_URL -OutFile assets.zip
+          Expand-Archive -Force assets.zip .
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Run Python tests
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "backend/src"
+          python -m unittest discover -s backend/tests -v
+
+      - name: Build Setup.exe
+        shell: pwsh
+        run: ./packaging/windows/build.ps1
+
+      - name: Optional full install smoke test
+        if: ${{ inputs.full_smoke }}
+        shell: pwsh
+        run: |
+          $installer = Resolve-Path "dist/windows/TrungVietViDep-Setup.exe"
+          & $installer /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $app = Join-Path $env:LOCALAPPDATA "TrungVietViDep"
+          & "$app\runtime\Scripts\python.exe" "$app\packaging\windows\self_check.py" --install-dir $app --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$app\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrungVietViDep-Windows-Installer
+          path: |
+            dist/windows/TrungVietViDep-Setup.exe
+            dist/windows/TrungVietViDep-Setup.exe.sha256
+          if-no-files-found: error
