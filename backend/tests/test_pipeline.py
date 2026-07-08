@@ -329,6 +329,147 @@ class PipelineTest(unittest.TestCase):
             rvc.assert_not_called()
             self.assertEqual((result.job_dir / "final_audio_vi.wav").read_bytes(), b"final tts")
 
+    def test_long_video_analysis_splits_chunks_and_merges_timeline_offsets(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp_path = Path(raw_tmp)
+            video = tmp_path / "input.mp4"
+            video.write_bytes(b"fake video placeholder")
+            config = AppConfig.from_project_root(tmp_path)
+
+            def fake_split(input_video, chunks, output_dir, ffmpeg_path=None):
+                paths = []
+                for chunk in chunks:
+                    path = output_dir / f"chunk_{chunk.index:04d}.mp4"
+                    path.write_bytes(f"chunk {chunk.index}".encode("utf-8"))
+                    paths.append(path)
+                return paths
+
+            def fake_extract(request):
+                request.output_audio.write_bytes(b"wav")
+                return request.output_audio
+
+            def fake_transcribe(request):
+                return [Segment(id=1, start=0.0, end=1.0, source_text=request.audio_path.parent.name)]
+
+            def fake_translate(segments, **_kwargs):
+                return [
+                    Segment(
+                        id=segment.id,
+                        start=segment.start,
+                        end=segment.end,
+                        source_text=segment.source_text,
+                        translated_text=f"vi {segment.source_text}",
+                    )
+                    for segment in segments
+                ]
+
+            progress_events = []
+
+            with (
+                patch("ai_dubbing_worker.pipeline.probe_media_duration", return_value=1250.0),
+                patch("ai_dubbing_worker.pipeline.split_video_into_chunks", side_effect=fake_split),
+                patch("ai_dubbing_worker.pipeline.extract_source_audio", side_effect=fake_extract),
+                patch("ai_dubbing_worker.pipeline.transcribe_with_faster_whisper", side_effect=fake_transcribe),
+                patch("ai_dubbing_worker.pipeline.translate_segments_to_vietnamese", side_effect=fake_translate),
+            ):
+                from ai_dubbing_worker.pipeline import run_analysis
+
+                result = run_analysis(
+                    DubbingRequest(
+                        input_video=video,
+                        whisper_model="small",
+                        rvc_voice="none",
+                        enable_ocr=False,
+                        output_folder=tmp_path / "output",
+                        force_long_video=True,
+                        long_video_chunk_seconds=600,
+                    ),
+                    config=config,
+                    progress_callback=progress_events.append,
+                )
+
+            self.assertEqual(result.status, "analyzed")
+            self.assertEqual(len(result.chunks), 3)
+            self.assertEqual([segment.id for segment in result.segments], [1, 2, 3])
+            self.assertEqual([segment.start for segment in result.segments], [0.0, 600.0, 1200.0])
+            self.assertTrue((result.job_dir / "long_video_chunks.json").exists())
+            self.assertIn("analyze", [event.step for event in progress_events])
+
+    def test_long_video_render_renders_chunks_and_concats_final_video(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            tmp_path = Path(raw_tmp)
+            video = tmp_path / "input.mp4"
+            video.write_bytes(b"fake video placeholder")
+            config = AppConfig.from_project_root(tmp_path)
+
+            def fake_split(input_video, chunks, output_dir, ffmpeg_path=None):
+                paths = []
+                for chunk in chunks:
+                    path = output_dir / f"chunk_{chunk.index:04d}.mp4"
+                    path.write_bytes(f"chunk {chunk.index}".encode("utf-8"))
+                    paths.append(path)
+                return paths
+
+            def fake_synthesize(request):
+                request.output_path.write_bytes(b"tts")
+                return object()
+
+            def fake_stretch(input_audio, output_audio, target_duration_seconds, **kwargs):
+                output_audio.write_bytes(input_audio.read_bytes())
+                return output_audio
+
+            def fake_assemble(request):
+                request.output_audio.write_bytes(b"final audio")
+                return request.output_audio
+
+            rendered_inputs = []
+
+            def fake_render(request):
+                rendered_inputs.append(request.input_video.name)
+                request.output_video.write_bytes(b"chunk video")
+                return request.output_video
+
+            concat_inputs = []
+
+            def fake_concat(input_videos, output_video, ffmpeg_path=None):
+                concat_inputs.extend(path.name for path in input_videos)
+                output_video.write_bytes(b"final video")
+                return output_video
+
+            with (
+                patch("ai_dubbing_worker.pipeline.probe_media_duration", return_value=1200.0),
+                patch("ai_dubbing_worker.pipeline.split_video_into_chunks", side_effect=fake_split),
+                patch("ai_dubbing_worker.pipeline.synthesize_with_kokoro", side_effect=fake_synthesize),
+                patch("ai_dubbing_worker.pipeline.stretch_wav_to_duration", side_effect=fake_stretch),
+                patch("ai_dubbing_worker.pipeline.assemble_timeline_audio", side_effect=fake_assemble),
+                patch("ai_dubbing_worker.pipeline.render_dubbed_video", side_effect=fake_render),
+                patch("ai_dubbing_worker.pipeline.concat_videos", side_effect=fake_concat),
+            ):
+                from ai_dubbing_worker.pipeline import render_reviewed_segments
+
+                result = render_reviewed_segments(
+                    request=DubbingRequest(
+                        input_video=video,
+                        whisper_model="small",
+                        rvc_voice="none",
+                        enable_ocr=False,
+                        output_folder=tmp_path / "output",
+                        force_long_video=True,
+                        long_video_chunk_seconds=600,
+                    ),
+                    config=config,
+                    job_id="long-job",
+                    segments=[
+                        Segment(id=1, start=0.0, end=1.0, source_text="a", translated_text="mot"),
+                        Segment(id=2, start=600.0, end=601.0, source_text="b", translated_text="hai"),
+                    ],
+                )
+
+            self.assertEqual(result.status, "completed")
+            self.assertTrue(result.output_video.exists())
+            self.assertEqual(rendered_inputs, ["chunk_0001.mp4", "chunk_0002.mp4"])
+            self.assertEqual(concat_inputs, ["chunk_0001_dubbed_vi.mp4", "chunk_0002_dubbed_vi.mp4"])
+
 
 if __name__ == "__main__":
     unittest.main()

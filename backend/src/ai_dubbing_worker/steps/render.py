@@ -95,10 +95,10 @@ def render_dubbed_video(request: RenderRequest) -> Path:
             str(request.dubbed_audio),
             "-filter_complex",
             (
-                f"[1:a]volume={request.dubbed_volume}[voice];"
-                "[0:a][voice]sidechaincompress=threshold=0.015:ratio=12:attack=20:release=350[ducked];"
+                f"[1:a]volume={request.dubbed_volume},asplit=2[voice_sidechain][voice_mix];"
+                "[0:a][voice_sidechain]sidechaincompress=threshold=0.015:ratio=12:attack=20:release=350[ducked];"
                 f"[ducked]volume={request.source_volume}[ducked_bg];"
-                "[ducked_bg][voice]amix=inputs=2:duration=longest[a]"
+                "[ducked_bg][voice_mix]amix=inputs=2:duration=longest[a]"
             ),
             "-map",
             "0:v:0",
@@ -151,10 +151,10 @@ def _audio_mix_filter(request: RenderRequest) -> str:
         return f"[1:a]volume={request.dubbed_volume}[a_mix]"
     if request.auto_ducking:
         return (
-            f"[1:a]volume={request.dubbed_volume}[voice];"
-            "[0:a][voice]sidechaincompress=threshold=0.015:ratio=12:attack=20:release=350[ducked];"
+            f"[1:a]volume={request.dubbed_volume},asplit=2[voice_sidechain][voice_mix];"
+            "[0:a][voice_sidechain]sidechaincompress=threshold=0.015:ratio=12:attack=20:release=350[ducked];"
             f"[ducked]volume={request.source_volume}[ducked_bg];"
-            "[ducked_bg][voice]amix=inputs=2:duration=longest[a_mix]"
+            "[ducked_bg][voice_mix]amix=inputs=2:duration=longest[a_mix]"
         )
     return (
         f"[0:a]volume={request.source_volume}[src];"

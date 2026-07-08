@@ -3,13 +3,21 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 from uuid import uuid4
 
 from ai_dubbing_worker.config import AppConfig, AudioMixMode
-from ai_dubbing_worker.models import JobResult, Segment
+from ai_dubbing_worker.media_chunks import (
+    ChunkPlan,
+    build_chunk_plan,
+    concat_videos,
+    probe_media_duration,
+    split_video_into_chunks,
+)
+from ai_dubbing_worker.models import JobResult, Segment, VideoChunk
 from ai_dubbing_worker.steps.align import (
     TimelineAudioRequest,
     assemble_timeline_audio,
@@ -31,6 +39,8 @@ class DubbingRequest:
     rvc_voice: str
     enable_ocr: bool
     output_folder: Path
+    force_long_video: bool = False
+    long_video_chunk_seconds: int = 600
     tts_voice: str = "diem_trinh"
     tts_device: str = "cpu"
     asr_device: str = "cpu"
@@ -54,21 +64,47 @@ class AnalysisResult:
     job_dir: Path
     input_video: Path
     segments: list[Segment]
+    chunks: list[VideoChunk] = field(default_factory=list)
 
 
-def run_pipeline(request: DubbingRequest, config: AppConfig) -> JobResult:
-    analysis = run_analysis(request, config=config)
+@dataclass(frozen=True)
+class PipelineProgress:
+    step: str
+    status: str
+    message: str
+    chunk_index: int = 0
+    total_chunks: int = 0
+    progress: float = 0.0
+    chunks: list[VideoChunk] = field(default_factory=list)
+
+
+ProgressCallback = Callable[[PipelineProgress], None]
+
+
+def run_pipeline(
+    request: DubbingRequest,
+    config: AppConfig,
+    progress_callback: ProgressCallback | None = None,
+) -> JobResult:
+    analysis = run_analysis(request, config=config, progress_callback=progress_callback)
     return render_reviewed_segments(
         request=request,
         config=config,
         job_id=analysis.job_id,
         segments=analysis.segments,
+        progress_callback=progress_callback,
     )
 
 
-def run_analysis(request: DubbingRequest, config: AppConfig) -> AnalysisResult:
+def run_analysis(
+    request: DubbingRequest,
+    config: AppConfig,
+    progress_callback: ProgressCallback | None = None,
+) -> AnalysisResult:
     if not request.input_video.exists():
         raise FileNotFoundError(request.input_video)
+    if request.force_long_video:
+        return _run_long_video_analysis(request, config, progress_callback)
 
     job_id = _new_job_id()
     job_dir = config.paths.cache_dir / job_id
@@ -77,9 +113,312 @@ def run_analysis(request: DubbingRequest, config: AppConfig) -> AnalysisResult:
     for path in (job_dir, output_folder):
         path.mkdir(parents=True, exist_ok=True)
 
+    translated_segments = _analyze_video_segments(
+        request=request,
+        config=config,
+        job_dir=job_dir,
+        input_video=request.input_video,
+    )
+    _write_analysis_manifest(job_dir, job_id, request, translated_segments)
+    return AnalysisResult(
+        job_id=job_id,
+        status="analyzed",
+        job_dir=job_dir,
+        input_video=request.input_video,
+        segments=translated_segments,
+        chunks=[],
+    )
+
+
+def render_reviewed_segments(
+    request: DubbingRequest,
+    config: AppConfig,
+    job_id: str,
+    segments: list[Segment],
+    progress_callback: ProgressCallback | None = None,
+) -> JobResult:
+    if not request.input_video.exists():
+        raise FileNotFoundError(request.input_video)
+    if request.force_long_video:
+        return _render_long_video_segments(request, config, job_id, segments, progress_callback)
+
+    job_dir = config.paths.cache_dir / job_id
+    output_folder = request.output_folder
+
+    for path in (job_dir, output_folder):
+        path.mkdir(parents=True, exist_ok=True)
+
+    translated_segments = _render_segments_to_video(
+        request=request,
+        config=config,
+        job_dir=job_dir,
+        input_video=request.input_video,
+        output_video=output_folder / f"{job_id}_dubbed_vi.mp4",
+        segments=segments,
+    )
+    _write_json(
+        job_dir / "translated_vi_reviewed.json",
+        [segment.to_dict() for segment in translated_segments],
+    )
+
+    output_video = output_folder / f"{job_id}_dubbed_vi.mp4"
+
+    _write_manifest(job_dir, job_id, request, output_video, "completed")
+    return JobResult(
+        job_id=job_id,
+        status="completed",
+        job_dir=job_dir,
+        output_video=output_video,
+    )
+
+
+def _run_long_video_analysis(
+    request: DubbingRequest,
+    config: AppConfig,
+    progress_callback: ProgressCallback | None,
+) -> AnalysisResult:
+    job_id = _new_job_id()
+    job_dir = config.paths.cache_dir / job_id
+    chunks_dir = job_dir / "source_chunks"
+    output_folder = request.output_folder
+
+    for path in (job_dir, chunks_dir, output_folder):
+        path.mkdir(parents=True, exist_ok=True)
+
+    _emit_progress(progress_callback, "split", "processing", "Đang đọc thời lượng video dài")
+    duration = probe_media_duration(request.input_video, _packaged_tool(config, "ffprobe"))
+    plans = build_chunk_plan(duration, request.long_video_chunk_seconds)
+    chunks = [
+        VideoChunk(index=plan.index, start=plan.start, end=plan.end, status="pending", step="waiting")
+        for plan in plans
+    ]
+    _write_chunks(job_dir, chunks)
+    _emit_progress(
+        progress_callback,
+        "split",
+        "processing",
+        f"Đang tách video thành {len(plans)} đoạn",
+        total_chunks=len(plans),
+        chunks=chunks,
+    )
+    chunk_paths = split_video_into_chunks(
+        request.input_video,
+        plans,
+        chunks_dir,
+        ffmpeg_path=_packaged_tool(config, "ffmpeg"),
+    )
+
+    merged_segments: list[Segment] = []
+    completed_chunks: list[VideoChunk] = []
+    next_segment_id = 1
+    for plan, chunk_path in zip(plans, chunk_paths):
+        _emit_progress(
+            progress_callback,
+            "analyze",
+            "processing",
+            f"Đang phân tích đoạn {plan.index}/{len(plans)}",
+            chunk_index=plan.index,
+            total_chunks=len(plans),
+            progress=(plan.index - 1) / max(1, len(plans)),
+            chunks=completed_chunks + chunks[len(completed_chunks) :],
+        )
+        chunk_work_dir = job_dir / "chunks" / f"{plan.index:04d}"
+        try:
+            local_segments = _analyze_video_segments(
+                request=request,
+                config=config,
+                job_dir=chunk_work_dir,
+                input_video=chunk_path,
+            )
+        except Exception as exc:
+            failed_chunk = VideoChunk(
+                index=plan.index,
+                start=plan.start,
+                end=plan.end,
+                status="failed",
+                step="analyze",
+                input_video=chunk_path,
+                error_message=str(exc),
+            )
+            visible_chunks = completed_chunks + [failed_chunk] + chunks[len(completed_chunks) + 1 :]
+            _write_chunks(job_dir, visible_chunks)
+            _emit_progress(
+                progress_callback,
+                "analyze",
+                "failed",
+                f"Lỗi ở đoạn {plan.index}/{len(plans)}: {exc}",
+                chunk_index=plan.index,
+                total_chunks=len(plans),
+                progress=(plan.index - 1) / max(1, len(plans)),
+                chunks=visible_chunks,
+            )
+            raise
+        offset_segments = _offset_segments(
+            local_segments,
+            time_offset=plan.start,
+            next_segment_id=next_segment_id,
+        )
+        next_segment_id += len(offset_segments)
+        merged_segments.extend(offset_segments)
+        completed_chunks.append(
+            VideoChunk(
+                index=plan.index,
+                start=plan.start,
+                end=plan.end,
+                status="completed",
+                step="analyzed",
+                input_video=chunk_path,
+            )
+        )
+        _write_chunks(job_dir, completed_chunks + chunks[len(completed_chunks) :])
+
+    _write_json(job_dir / "translated_vi.json", [segment.to_dict() for segment in merged_segments])
+    _write_analysis_manifest(job_dir, job_id, request, merged_segments, completed_chunks)
+    _emit_progress(
+        progress_callback,
+        "analyze",
+        "completed",
+        "Đã phân tích xong toàn bộ video dài",
+        chunk_index=len(plans),
+        total_chunks=len(plans),
+        progress=1.0,
+        chunks=completed_chunks,
+    )
+    return AnalysisResult(
+        job_id=job_id,
+        status="analyzed",
+        job_dir=job_dir,
+        input_video=request.input_video,
+        segments=merged_segments,
+        chunks=completed_chunks,
+    )
+
+
+def _render_long_video_segments(
+    request: DubbingRequest,
+    config: AppConfig,
+    job_id: str,
+    segments: list[Segment],
+    progress_callback: ProgressCallback | None,
+) -> JobResult:
+    job_dir = config.paths.cache_dir / job_id
+    source_chunks_dir = job_dir / "render_source_chunks"
+    rendered_chunks_dir = job_dir / "rendered_chunks"
+    output_folder = request.output_folder
+    for path in (job_dir, source_chunks_dir, rendered_chunks_dir, output_folder):
+        path.mkdir(parents=True, exist_ok=True)
+
+    duration = probe_media_duration(request.input_video, _packaged_tool(config, "ffprobe"))
+    plans = build_chunk_plan(duration, request.long_video_chunk_seconds)
+    pending_render_chunks = [
+        VideoChunk(index=plan.index, start=plan.start, end=plan.end, status="pending", step="waiting")
+        for plan in plans
+    ]
+    _emit_progress(
+        progress_callback,
+        "render",
+        "processing",
+        f"Đang chuẩn bị xuất {len(plans)} đoạn",
+        total_chunks=len(plans),
+        chunks=pending_render_chunks,
+    )
+    chunk_paths = split_video_into_chunks(
+        request.input_video,
+        plans,
+        source_chunks_dir,
+        ffmpeg_path=_packaged_tool(config, "ffmpeg"),
+    )
+
+    rendered_paths: list[Path] = []
+    rendered_chunks: list[VideoChunk] = []
+    for plan, chunk_path in zip(plans, chunk_paths):
+        _emit_progress(
+            progress_callback,
+            "render",
+            "processing",
+            f"Đang xuất đoạn {plan.index}/{len(plans)}",
+            chunk_index=plan.index,
+            total_chunks=len(plans),
+            progress=(plan.index - 1) / max(1, len(plans)),
+            chunks=rendered_chunks + pending_render_chunks[len(rendered_chunks) :],
+        )
+        local_segments = _segments_for_chunk(segments, plan)
+        output_video = rendered_chunks_dir / f"chunk_{plan.index:04d}_dubbed_vi.mp4"
+        chunk_request = _request_for_chunk(request, chunk_path)
+        try:
+            translated_segments = _render_segments_to_video(
+                request=chunk_request,
+                config=config,
+                job_dir=job_dir / "render_chunks" / f"{plan.index:04d}",
+                input_video=chunk_path,
+                output_video=output_video,
+                segments=local_segments,
+            )
+        except Exception as exc:
+            failed_chunk = VideoChunk(
+                index=plan.index,
+                start=plan.start,
+                end=plan.end,
+                status="failed",
+                step="render",
+                input_video=chunk_path,
+                error_message=str(exc),
+            )
+            visible_chunks = rendered_chunks + [failed_chunk] + pending_render_chunks[len(rendered_chunks) + 1 :]
+            _write_chunks(job_dir, visible_chunks, file_name="long_video_render_chunks.json")
+            _emit_progress(
+                progress_callback,
+                "render",
+                "failed",
+                f"Lỗi khi xuất đoạn {plan.index}/{len(plans)}: {exc}",
+                chunk_index=plan.index,
+                total_chunks=len(plans),
+                progress=(plan.index - 1) / max(1, len(plans)),
+                chunks=visible_chunks,
+            )
+            raise
+        _write_json(
+            job_dir / "render_chunks" / f"{plan.index:04d}" / "translated_vi_reviewed.json",
+            [segment.to_dict() for segment in translated_segments],
+        )
+        rendered_paths.append(output_video)
+        rendered_chunks.append(
+            VideoChunk(
+                index=plan.index,
+                start=plan.start,
+                end=plan.end,
+                status="completed",
+                step="rendered",
+                input_video=chunk_path,
+                output_video=output_video,
+            )
+        )
+        _write_chunks(job_dir, rendered_chunks, file_name="long_video_render_chunks.json")
+
+    output_video = output_folder / f"{job_id}_dubbed_vi.mp4"
+    _emit_progress(progress_callback, "merge", "processing", "Đang ghép video cuối")
+    concat_videos(rendered_paths, output_video, ffmpeg_path=_packaged_tool(config, "ffmpeg"))
+    _write_manifest(job_dir, job_id, request, output_video, "completed")
+    _emit_progress(progress_callback, "merge", "completed", "Đã ghép video cuối", progress=1.0)
+    return JobResult(
+        job_id=job_id,
+        status="completed",
+        job_dir=job_dir,
+        output_video=output_video,
+        chunks=rendered_chunks,
+    )
+
+
+def _analyze_video_segments(
+    request: DubbingRequest,
+    config: AppConfig,
+    job_dir: Path,
+    input_video: Path,
+) -> list[Segment]:
+    job_dir.mkdir(parents=True, exist_ok=True)
     source_audio = extract_source_audio(
         AudioExtractRequest(
-            input_video=request.input_video,
+            input_video=input_video,
             output_audio=job_dir / "source_audio.wav",
             ffmpeg_path=_packaged_tool(config, "ffmpeg"),
         )
@@ -95,7 +434,7 @@ def run_analysis(request: DubbingRequest, config: AppConfig) -> AnalysisResult:
     )
     _write_json(job_dir / "segments_asr.json", [segment.to_dict() for segment in segments])
     ocr_segments = (
-        extract_hardsub_segments(OcrRequest(input_video=request.input_video, segments=segments))
+        extract_hardsub_segments(OcrRequest(input_video=input_video, segments=segments))
         if request.enable_ocr
         else []
     )
@@ -112,40 +451,24 @@ def run_analysis(request: DubbingRequest, config: AppConfig) -> AnalysisResult:
         job_dir / "translated_vi.json",
         [segment.to_dict() for segment in translated_segments],
     )
-    _write_analysis_manifest(job_dir, job_id, request, translated_segments)
-    return AnalysisResult(
-        job_id=job_id,
-        status="analyzed",
-        job_dir=job_dir,
-        input_video=request.input_video,
-        segments=translated_segments,
-    )
+    return translated_segments
 
 
-def render_reviewed_segments(
+def _render_segments_to_video(
     request: DubbingRequest,
     config: AppConfig,
-    job_id: str,
+    job_dir: Path,
+    input_video: Path,
+    output_video: Path,
     segments: list[Segment],
-) -> JobResult:
-    if not request.input_video.exists():
-        raise FileNotFoundError(request.input_video)
-
-    job_dir = config.paths.cache_dir / job_id
+) -> list[Segment]:
     tts_dir = job_dir / "tts"
     rvc_dir = job_dir / "rvc"
     aligned_dir = job_dir / "aligned"
-    output_folder = request.output_folder
-
-    for path in (job_dir, tts_dir, rvc_dir, aligned_dir, output_folder):
+    for path in (job_dir, tts_dir, rvc_dir, aligned_dir, output_video.parent):
         path.mkdir(parents=True, exist_ok=True)
 
     translated_segments = _apply_extra_duration(segments)
-    _write_json(
-        job_dir / "translated_vi_reviewed.json",
-        [segment.to_dict() for segment in translated_segments],
-    )
-
     aligned_paths: list[Path] = []
     for segment in translated_segments:
         file_stem = f"{segment.id:04d}.wav"
@@ -188,17 +511,21 @@ def render_reviewed_segments(
         shutil.copyfile(rvc_dir / "final_audio_vi.wav", final_audio)
     else:
         shutil.copyfile(final_tts_audio, final_audio)
-    output_video = output_folder / f"{job_id}_dubbed_vi.mp4"
+
     silence_ranges = _timeline_silence_ranges(translated_segments) if request.auto_silence else []
     timeline_end = translated_segments[-1].end if translated_segments else None
     render_dubbed_video(
         RenderRequest(
-            input_video=request.input_video,
+            input_video=input_video,
             dubbed_audio=final_audio,
             output_video=output_video,
             ffmpeg_path=_packaged_tool(config, "ffmpeg"),
-            audio_mix_mode=AudioMixMode.DUCK_SOURCE if (request.keep_source_audio or request.auto_ducking) else config.audio_mix_mode,
-            source_volume=request.duck_background_volume if (request.keep_source_audio or request.auto_ducking) else config.source_volume,
+            audio_mix_mode=AudioMixMode.DUCK_SOURCE
+            if (request.keep_source_audio or request.auto_ducking)
+            else config.audio_mix_mode,
+            source_volume=request.duck_background_volume
+            if (request.keep_source_audio or request.auto_ducking)
+            else config.source_volume,
             dubbed_volume=request.duck_voice_volume,
             auto_ducking=request.auto_ducking,
             auto_silence=request.auto_silence,
@@ -206,14 +533,7 @@ def render_reviewed_segments(
             timeline_end=timeline_end,
         )
     )
-
-    _write_manifest(job_dir, job_id, request, output_video, "completed")
-    return JobResult(
-        job_id=job_id,
-        status="completed",
-        job_dir=job_dir,
-        output_video=output_video,
-    )
+    return translated_segments
 
 
 def run_dry_pipeline(request: DubbingRequest, config: AppConfig) -> JobResult:
@@ -267,6 +587,83 @@ def _new_job_id() -> str:
     return f"{stamp}_{uuid4().hex[:8]}"
 
 
+def _emit_progress(
+    callback: ProgressCallback | None,
+    step: str,
+    status: str,
+    message: str,
+    *,
+    chunk_index: int = 0,
+    total_chunks: int = 0,
+    progress: float = 0.0,
+    chunks: list[VideoChunk] | None = None,
+) -> None:
+    if callback is None:
+        return
+    callback(
+        PipelineProgress(
+            step=step,
+            status=status,
+            message=message,
+            chunk_index=chunk_index,
+            total_chunks=total_chunks,
+            progress=progress,
+            chunks=chunks or [],
+        )
+    )
+
+
+def _offset_segments(
+    segments: list[Segment],
+    *,
+    time_offset: float,
+    next_segment_id: int,
+) -> list[Segment]:
+    return [
+        Segment(
+            id=next_segment_id + position,
+            start=segment.start + time_offset,
+            end=segment.end + time_offset,
+            source_text=segment.source_text,
+            translated_text=segment.translated_text,
+            extra_duration=segment.extra_duration,
+            proper_names=segment.proper_names,
+        )
+        for position, segment in enumerate(segments)
+    ]
+
+
+def _segments_for_chunk(segments: list[Segment], chunk: ChunkPlan) -> list[Segment]:
+    local_segments: list[Segment] = []
+    for segment in segments:
+        if segment.end <= chunk.start or segment.start >= chunk.end:
+            continue
+        local_start = max(0.0, segment.start - chunk.start)
+        local_end = min(chunk.duration, segment.end - chunk.start)
+        if local_end <= local_start:
+            continue
+        local_segments.append(
+            Segment(
+                id=segment.id,
+                start=local_start,
+                end=local_end,
+                source_text=segment.source_text,
+                translated_text=segment.translated_text,
+                extra_duration=segment.extra_duration,
+                proper_names=segment.proper_names,
+            )
+        )
+    return local_segments
+
+
+def _request_for_chunk(request: DubbingRequest, input_video: Path) -> DubbingRequest:
+    return replace(request, input_video=input_video, force_long_video=False)
+
+
+def _write_chunks(job_dir: Path, chunks: list[VideoChunk], file_name: str = "long_video_chunks.json") -> None:
+    _write_json(job_dir / file_name, [chunk.to_dict() for chunk in chunks])
+
+
 def _request_to_manifest(request: DubbingRequest) -> dict[str, object]:
     data = asdict(request)
     data["input_video"] = str(request.input_video)
@@ -308,6 +705,7 @@ def _write_analysis_manifest(
     job_id: str,
     request: DubbingRequest,
     segments: list[Segment],
+    chunks: list[VideoChunk] | None = None,
 ) -> None:
     manifest = {
         "job_id": job_id,
@@ -316,6 +714,7 @@ def _write_analysis_manifest(
         "input_video": str(request.input_video),
         "request": _request_to_manifest(request),
         "segments": [segment.to_dict() for segment in segments],
+        "chunks": [chunk.to_dict() for chunk in chunks or []],
     }
     _write_json(job_dir / "analysis_manifest.json", manifest)
 

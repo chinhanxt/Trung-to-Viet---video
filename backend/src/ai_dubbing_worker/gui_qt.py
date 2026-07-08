@@ -15,6 +15,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QApplication,
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -57,8 +58,8 @@ from ai_dubbing_worker.gui_state import (
     split_text_near_middle,
     update_segment_time,
 )
-from ai_dubbing_worker.models import JobResult, Segment
-from ai_dubbing_worker.pipeline import AnalysisResult, render_reviewed_segments, run_analysis
+from ai_dubbing_worker.models import JobResult, Segment, VideoChunk
+from ai_dubbing_worker.pipeline import AnalysisResult, PipelineProgress, render_reviewed_segments, run_analysis
 from ai_dubbing_worker.post_design import (
     DesignRect,
     PostDesign,
@@ -87,6 +88,9 @@ def draw_soft_mask_overlay(
     source_image,
     source_rect: QRect | None = None,
     draw_edit_handles: bool = False,
+    style: str = "blur",
+    color: QColor = QColor(0, 0, 0),
+    alpha: int = 150,
 ) -> None:
     if rect.width() <= 2 or rect.height() <= 2:
         return
@@ -94,47 +98,61 @@ def draw_soft_mask_overlay(
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing)
 
-    if source_image is not None and not source_image.isNull():
+    if style in ("blur", "mosaic") and source_image is not None and not source_image.isNull():
         sample_rect = rect if source_rect is None else source_rect
         if isinstance(source_image, QPixmap):
             crop = source_image.copy(sample_rect)
             if not crop.isNull():
-                small_w = max(8, crop.width() // 18)
-                small_h = max(8, crop.height() // 18)
-                blurred = crop.scaled(small_w, small_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-                blurred = blurred.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-                painter.drawPixmap(rect, blurred)
+                if style == "mosaic":
+                    small_w = max(4, crop.width() // 16)
+                    small_h = max(4, crop.height() // 16)
+                    pixelated = crop.scaled(small_w, small_h, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                    pixelated = pixelated.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                    painter.drawPixmap(rect, pixelated)
+                else: # blur
+                    small_w = max(8, crop.width() // 18)
+                    small_h = max(8, crop.height() // 18)
+                    blurred = crop.scaled(small_w, small_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                    blurred = blurred.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                    painter.drawPixmap(rect, blurred)
         elif isinstance(source_image, QImage):
             crop = source_image.copy(sample_rect)
             if not crop.isNull():
-                small_w = max(8, crop.width() // 18)
-                small_h = max(8, crop.height() // 18)
-                blurred = crop.scaled(small_w, small_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-                blurred = blurred.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-                painter.drawImage(rect, blurred)
+                if style == "mosaic":
+                    small_w = max(4, crop.width() // 16)
+                    small_h = max(4, crop.height() // 16)
+                    pixelated = crop.scaled(small_w, small_h, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                    pixelated = pixelated.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                    painter.drawImage(rect, pixelated)
+                else: # blur
+                    small_w = max(8, crop.width() // 18)
+                    small_h = max(8, crop.height() // 18)
+                    blurred = crop.scaled(small_w, small_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                    blurred = blurred.scaled(rect.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                    painter.drawImage(rect, blurred)
 
-    painter.fillRect(rect, QColor(0, 0, 0, 150))
+    painter.fillRect(rect, QColor(color.red(), color.green(), color.blue(), alpha))
 
     fade = max(18, min(56, rect.height() // 3))
     top = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.top() + fade)
-    top.setColorAt(0.0, QColor(0, 0, 0, 35))
-    top.setColorAt(1.0, QColor(0, 0, 0, 175))
+    top.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), min(255, int(alpha * 0.25))))
+    top.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), min(255, int(alpha * 1.15))))
     painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), fade), top)
 
     bottom = QLinearGradient(rect.left(), rect.bottom() - fade, rect.left(), rect.bottom())
-    bottom.setColorAt(0.0, QColor(0, 0, 0, 175))
-    bottom.setColorAt(1.0, QColor(0, 0, 0, 35))
+    bottom.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), min(255, int(alpha * 1.15))))
+    bottom.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), min(255, int(alpha * 0.25))))
     painter.fillRect(QRect(rect.left(), rect.bottom() - fade, rect.width(), fade), bottom)
 
     side = max(20, min(70, rect.width() // 8))
     left = QLinearGradient(rect.left(), rect.top(), rect.left() + side, rect.top())
-    left.setColorAt(0.0, QColor(0, 0, 0, 45))
-    left.setColorAt(1.0, QColor(0, 0, 0, 0))
+    left.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), min(255, int(alpha * 0.3))))
+    left.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
     painter.fillRect(QRect(rect.left(), rect.top(), side, rect.height()), left)
 
     right = QLinearGradient(rect.right() - side, rect.top(), rect.right(), rect.top())
-    right.setColorAt(0.0, QColor(0, 0, 0, 0))
-    right.setColorAt(1.0, QColor(0, 0, 0, 45))
+    right.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), 0))
+    right.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), min(255, int(alpha * 0.3))))
     painter.fillRect(QRect(rect.right() - side, rect.top(), side, rect.height()), right)
 
     if draw_edit_handles:
@@ -143,6 +161,7 @@ def draw_soft_mask_overlay(
         painter.fillRect(QRect(rect.right() - 6, rect.bottom() - 6, 6, 6), QColor(88, 214, 141))
 
     painter.restore()
+
 
 
 class RingLoader(QWidget):
@@ -226,7 +245,14 @@ class VideoOverlay(QWidget):
         # 1. Draw Mask
         if self.dialog.mask_check.isChecked():
             mask_scaled = self._canvas_rect_to_video(self.dialog.canvas.mask_rect, content_rect)
-            draw_soft_mask_overlay(painter, mask_scaled, None)
+            draw_soft_mask_overlay(
+                painter,
+                mask_scaled,
+                None,
+                style=getattr(self.dialog.canvas, "mask_style", "blur"),
+                color=getattr(self.dialog.canvas, "mask_color", QColor(0, 0, 0)),
+                alpha=getattr(self.dialog.canvas, "mask_alpha", 150),
+            )
             
         # 2. Draw Logo
         if self.dialog.logo_check.isChecked() and self.dialog.logo_path:
@@ -347,7 +373,15 @@ class PostPreviewVideoSurface(QWidget):
                 int(mask_rect.width() * self.current_image.width() / max(1, video_rect.width())),
                 int(mask_rect.height() * self.current_image.height() / max(1, video_rect.height())),
             )
-            draw_soft_mask_overlay(painter, mask_rect, self.current_image, source_rect)
+            draw_soft_mask_overlay(
+                painter,
+                mask_rect,
+                self.current_image,
+                source_rect,
+                style=getattr(self.dialog.canvas, "mask_style", "blur"),
+                color=getattr(self.dialog.canvas, "mask_color", QColor(0, 0, 0)),
+                alpha=getattr(self.dialog.canvas, "mask_alpha", 150),
+            )
 
         if self.dialog.logo_check.isChecked() and self.dialog.logo_path:
             logo_rect = self._canvas_rect_to_video(self.dialog.canvas.logo_rect, video_rect)
@@ -364,7 +398,15 @@ class PostPreviewVideoSurface(QWidget):
                 int(blur_rect.width() * self.current_image.width() / max(1, video_rect.width())),
                 int(blur_rect.height() * self.current_image.height() / max(1, video_rect.height())),
             )
-            draw_soft_mask_overlay(painter, blur_rect, self.current_image, source_rect)
+            draw_soft_mask_overlay(
+                painter,
+                blur_rect,
+                self.current_image,
+                source_rect,
+                style=getattr(self.dialog.canvas, "blur_style", "blur"),
+                color=getattr(self.dialog.canvas, "blur_color", QColor(0, 0, 0)),
+                alpha=getattr(self.dialog.canvas, "blur_alpha", 140),
+            )
 
         for item in self.dialog.canvas.text_items:
             item_rect = self._canvas_rect_to_video(
@@ -690,6 +732,9 @@ class DubbingQtWindow(QMainWindow):
             1,
         )
         main.addWidget(self._status_panel())
+        self.chunk_queue_panel = self._chunk_queue_panel()
+        main.addWidget(self.chunk_queue_panel)
+        self.chunk_queue_panel.hide()
         self.timeline_panel = self._timeline_panel()
         main.addWidget(self.timeline_panel)
         self.timeline_panel.hide()
@@ -881,6 +926,28 @@ class DubbingQtWindow(QMainWindow):
         body.addLayout(editor, 2)
         return panel
 
+    def _chunk_queue_panel(self) -> QFrame:
+        panel = self._card()
+        layout = QVBoxLayout(panel)
+        head = QHBoxLayout()
+        head.addWidget(self._section_label("Danh sách chờ các đoạn video"))
+        self.chunk_summary_label = QLabel("Chưa có đoạn")
+        self.chunk_summary_label.setObjectName("muted")
+        head.addWidget(self.chunk_summary_label, 1, Qt.AlignRight)
+        layout.addLayout(head)
+
+        self.chunk_table = QTableWidget(0, 4)
+        self.chunk_table.setHorizontalHeaderLabels(["Đoạn", "Thời gian", "Bước", "Trạng thái"])
+        self.chunk_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.chunk_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.chunk_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.chunk_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.chunk_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.chunk_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.chunk_table.setFixedHeight(180)
+        layout.addWidget(self.chunk_table)
+        return panel
+
     def _voice_panel(self) -> QFrame:
         panel = self._card()
         panel.setFixedWidth(330)
@@ -907,11 +974,14 @@ class DubbingQtWindow(QMainWindow):
         layout.addWidget(self._section_label("Căn chỉnh thời gian"))
         self.speed_slider, self.speed_value = self._slider(layout, "Tốc độ đọc", 75, 135, 100, lambda value: f"{value / 100:.2f}x")
         self.crossfade_slider, self.crossfade_value = self._slider(layout, "Giao thoa âm (Crossfade)", 0, 200, 50, lambda value: f"{value} ms")
+        self.long_video_check = QCheckBox("Đây là video dài, tự chia thành nhiều đoạn")
+        self.long_video_check.toggled.connect(self._on_long_video_toggled)
         self.ocr_check = QCheckBox("Quét phụ đề cứng bằng OCR")
         self.source_audio_check = QCheckBox("Giữ âm nền video gốc")
         self.auto_silence_check = QCheckBox("Tự nhận diện khoảng lặng để cắt/tăng tốc")
         self.auto_ducking_check = QCheckBox("Auto Ducking nhạc nền khi giọng Việt nói")
         self.auto_ducking_check.toggled.connect(lambda checked: self.source_audio_check.setChecked(True) if checked else None)
+        layout.addWidget(self.long_video_check)
         layout.addWidget(self.ocr_check)
         layout.addWidget(self.source_audio_check)
         layout.addWidget(self.auto_silence_check)
@@ -1087,9 +1157,14 @@ class DubbingQtWindow(QMainWindow):
                 border-color: #31235f;
                 color: #8f96aa;
             }}
-            QLineEdit, QTextEdit, QComboBox, QTableWidget, QDoubleSpinBox {{
+            QLineEdit, QTextEdit, QComboBox, QTableWidget {{
                 background: #0d1320; color: {TEXT}; border: 1px solid #202944; border-radius: 6px;
                 padding: 7px;
+            }}
+            QDoubleSpinBox {{
+                background: #0d1320; color: {TEXT}; border: 1px solid #202944; border-radius: 6px;
+                padding: 2px 4px;
+                min-height: 28px;
             }}
             QDoubleSpinBox::up-button {{
                 subcontrol-origin: border;
@@ -1153,6 +1228,7 @@ class DubbingQtWindow(QMainWindow):
             self.output_path.setText("Chưa có video đầu ra")
             self._refresh_timeline()
             self.timeline_panel.hide()
+            self._reset_chunk_queue()
             self.input_player_widget.set_video(selected)
             self.output_player_widget.set_video("")
             self._set_progress(0, "Sẵn sàng")
@@ -1237,6 +1313,7 @@ class DubbingQtWindow(QMainWindow):
             tts_voice=str(self.voice_combo.currentData()),
             device="cuda" if self.cuda_radio.isChecked() else "cpu",
             enable_ocr=self.ocr_check.isChecked(),
+            force_long_video=self.long_video_check.isChecked(),
             keep_source_audio=self.source_audio_check.isChecked(),
             auto_silence=self.auto_silence_check.isChecked(),
             auto_ducking=self.auto_ducking_check.isChecked(),
@@ -1246,6 +1323,10 @@ class DubbingQtWindow(QMainWindow):
         self.worker_running = True
         self.run_button.setEnabled(False)
         self.started_at = time.time()
+        if options.force_long_video:
+            self.chunk_queue_panel.show()
+            if self.chunk_table.rowCount() == 0:
+                self.chunk_summary_label.setText("Đang chuẩn bị danh sách đoạn")
         if self.analysis and self.segments:
             self._set_progress(72, "Đang xuất video")
             target = self._render_worker
@@ -1258,8 +1339,14 @@ class DubbingQtWindow(QMainWindow):
     def _analysis_worker(self, options: GuiOptions) -> None:
         try:
             request = build_dubbing_request(options, self.project_root)
+            if request.force_long_video:
+                self.events.put(("log", "Đã bật chế độ video dài: hệ thống sẽ ưu tiên chia đoạn khi xử lý."))
             self.events.put(("log", "Đang phân tích video và dịch nháp..."))
-            result = run_analysis(request, config=self.config_data)
+            result = run_analysis(
+                request,
+                config=self.config_data,
+                progress_callback=lambda progress: self.events.put(("progress", progress)),
+            )
             self.events.put(("analysis_done", result))
         except Exception as exc:
             self.events.put(("error", str(exc)))
@@ -1269,12 +1356,15 @@ class DubbingQtWindow(QMainWindow):
             if self.analysis is None:
                 raise RuntimeError("Chưa có timeline phân tích.")
             request = build_dubbing_request(options, self.project_root)
+            if request.force_long_video:
+                self.events.put(("log", "Đã bật chế độ video dài cho bước xuất video."))
             self.events.put(("log", "Đang xuất video từ timeline đã chỉnh..."))
             result = render_reviewed_segments(
                 request=request,
                 config=self.config_data,
                 job_id=self.analysis.job_id,
                 segments=self.segments,
+                progress_callback=lambda progress: self.events.put(("progress", progress)),
             )
             self.events.put(("render_done", result))
         except Exception as exc:
@@ -1292,6 +1382,8 @@ class DubbingQtWindow(QMainWindow):
                 self._on_analysis_done(payload)
             elif event == "render_done":
                 self._on_render_done(payload)
+            elif event == "progress":
+                self._on_pipeline_progress(payload)
             elif event == "error":
                 self._on_error(str(payload))
 
@@ -1302,6 +1394,8 @@ class DubbingQtWindow(QMainWindow):
         self.timeline_panel.show()
         self._append_log(f"Tiến trình {result.job_id} đã phân tích xong")
         self._append_log(f"Số câu: {len(result.segments)}")
+        if result.chunks:
+            self._set_chunk_rows(result.chunks, active_step="analyze")
         self._set_progress(64, "Hoàn tất")
         self._finish_worker("Xuất video")
 
@@ -1311,6 +1405,8 @@ class DubbingQtWindow(QMainWindow):
         self.output_player_widget.set_video(str(result.output_video))
         self._append_log(f"Tiến trình {result.job_id} đã xuất video xong")
         self._append_log(f"Video đầu ra: {result.output_video}")
+        if result.chunks:
+            self._set_chunk_rows(result.chunks, active_step="render")
         self._set_progress(100, "Hoàn tất")
         self._finish_worker("Xuất lại video")
         self.tab_widget.setTabEnabled(1, True)
@@ -1338,6 +1434,113 @@ class DubbingQtWindow(QMainWindow):
         self.progress.setValue(value)
         self.status_label.setText(status)
         self.status_label.setStyleSheet(f"color: {SUCCESS if status == 'Hoàn tất' else TEXT};")
+
+    def _on_long_video_toggled(self, checked: bool) -> None:
+        if checked:
+            self.chunk_queue_panel.show()
+            if self.chunk_table.rowCount() == 0:
+                self.chunk_summary_label.setText("Sẽ hiển thị sau khi bấm Phân tích")
+        elif not self.worker_running and self.chunk_table.rowCount() == 0:
+            self.chunk_queue_panel.hide()
+
+    def _on_pipeline_progress(self, progress: PipelineProgress) -> None:
+        self._append_log(progress.message)
+        if progress.total_chunks:
+            base = 12 if progress.step in {"split", "analyze"} else 72
+            span = 50 if progress.step in {"split", "analyze"} else 25
+            self.progress.setValue(min(98, base + int(span * progress.progress)))
+        if progress.chunks:
+            self._set_chunk_rows(progress.chunks, active_step=progress.step, active_index=progress.chunk_index)
+        elif progress.total_chunks:
+            self._ensure_chunk_rows(progress.total_chunks)
+            self.chunk_summary_label.setText(f"Tổng đoạn: {progress.total_chunks}")
+            self.chunk_queue_panel.show()
+        self.status_label.setText(progress.message)
+
+    def _reset_chunk_queue(self) -> None:
+        self.chunk_table.setRowCount(0)
+        self.chunk_summary_label.setText("Chưa có đoạn")
+        if not self.long_video_check.isChecked():
+            self.chunk_queue_panel.hide()
+
+    def _ensure_chunk_rows(self, total_chunks: int) -> None:
+        if total_chunks <= 0:
+            return
+        self.chunk_queue_panel.show()
+        self.chunk_table.setRowCount(total_chunks)
+        for row in range(total_chunks):
+            if self.chunk_table.item(row, 0) is None:
+                self.chunk_table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
+                self.chunk_table.setItem(row, 1, QTableWidgetItem("Đang tính"))
+                self.chunk_table.setItem(row, 2, QTableWidgetItem("Chờ xử lý"))
+                self.chunk_table.setItem(row, 3, QTableWidgetItem("Đang chờ"))
+
+    def _set_chunk_rows(
+        self,
+        chunks: list[VideoChunk],
+        *,
+        active_step: str,
+        active_index: int = 0,
+    ) -> None:
+        if not chunks:
+            return
+        self.chunk_queue_panel.show()
+        self.chunk_table.setRowCount(len(chunks))
+        done = 0
+        waiting = 0
+        failed = 0
+        for row, chunk in enumerate(chunks):
+            status = chunk.status
+            if active_index and chunk.index == active_index and status == "pending":
+                status = "processing"
+            if status == "completed":
+                done += 1
+            elif status == "failed":
+                failed += 1
+            elif status == "pending":
+                waiting += 1
+            self.chunk_table.setItem(row, 0, QTableWidgetItem(str(chunk.index)))
+            self.chunk_table.setItem(row, 1, QTableWidgetItem(self._format_chunk_range(chunk)))
+            self.chunk_table.setItem(row, 2, QTableWidgetItem(self._chunk_step_label(active_step, chunk, status)))
+            self.chunk_table.setItem(row, 3, QTableWidgetItem(self._chunk_status_label(status)))
+        self.chunk_summary_label.setText(
+            f"Tổng đoạn: {len(chunks)} | Xong: {done} | Chờ: {waiting} | Lỗi: {failed}"
+        )
+
+    def _format_chunk_range(self, chunk: VideoChunk) -> str:
+        return f"{self._format_seconds(chunk.start)} - {self._format_seconds(chunk.end)}"
+
+    def _format_seconds(self, value: float) -> str:
+        total = max(0, int(value))
+        hours = total // 3600
+        minutes = (total % 3600) // 60
+        seconds = total % 60
+        if hours:
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        return f"{minutes:02d}:{seconds:02d}"
+
+    def _chunk_step_label(self, active_step: str, chunk: VideoChunk, status: str) -> str:
+        if status == "completed":
+            return {
+                "analyzed": "Đã phân tích",
+                "rendered": "Đã lồng tiếng",
+            }.get(chunk.step, "Hoàn thành")
+        if status == "failed":
+            return "Lỗi"
+        return {
+            "split": "Tách video",
+            "analyze": "Nhận diện / dịch",
+            "render": "Lồng tiếng / render",
+            "merge": "Ghép video",
+        }.get(active_step, "Chờ xử lý")
+
+    def _chunk_status_label(self, status: str) -> str:
+        return {
+            "pending": "Đang chờ",
+            "processing": "Đang xử lý",
+            "completed": "Hoàn thành",
+            "failed": "Lỗi",
+        }.get(status, status)
 
     def _append_log(self, line: str) -> None:
         self.log_text.append(line)
@@ -1477,6 +1680,12 @@ class InteractiveCanvas(QWidget):
         self.enable_mask = True
         self.enable_logo = False
         self.logo_pixmap = None
+        self.mask_style = "blur"
+        self.mask_color = QColor(0, 0, 0)
+        self.mask_alpha = 150
+        self.blur_style = "blur"
+        self.blur_color = QColor(0, 0, 0)
+        self.blur_alpha = 140
         
         self.drag_start = None
         self.active_rect = None  # 'mask' or 'logo'
@@ -1733,7 +1942,16 @@ class InteractiveCanvas(QWidget):
         # Mask box border & overlay
         if self.enable_mask:
             source = scaled_bg if self.background_image and not self.background_image.isNull() else None
-            draw_soft_mask_overlay(painter, self.mask_rect, source, self.mask_rect, draw_edit_handles=True)
+            draw_soft_mask_overlay(
+                painter,
+                self.mask_rect,
+                source,
+                self.mask_rect,
+                draw_edit_handles=True,
+                style=self.mask_style,
+                color=self.mask_color,
+                alpha=self.mask_alpha,
+            )
 
         # Logo
         if self.enable_logo:
@@ -1749,7 +1967,16 @@ class InteractiveCanvas(QWidget):
 
         for index, rect in enumerate(self.extra_blur_rects):
             source = scaled_bg if self.background_image and not self.background_image.isNull() else None
-            draw_soft_mask_overlay(painter, rect, source, rect, draw_edit_handles=False)
+            draw_soft_mask_overlay(
+                painter,
+                rect,
+                source,
+                rect,
+                draw_edit_handles=False,
+                style=self.blur_style,
+                color=self.blur_color,
+                alpha=self.blur_alpha,
+            )
             pen_color = QColor("#f59e0b") if self.active_rect == ("blur", index) else QColor("#fbbf24")
             painter.setPen(QPen(pen_color, 2, Qt.DashLine))
             painter.drawRect(rect)
@@ -1920,10 +2147,22 @@ class PostProductionWidget(QWidget):
         
         main_layout.addWidget(self.canvas_panel, 3)
         
-        # Right side: Control panel
-        control_panel = QFrame()
-        control_panel.setObjectName("controlCard")
-        control_panel.setStyleSheet(f"QFrame#controlCard {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px; }}")
+        # Right side: Control panel (wrapped in a ScrollArea to prevent overlapping)
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setObjectName("controlScroll")
+        scroll_area.setStyleSheet(f"""
+            QScrollArea#controlScroll {{
+                background: {SURFACE};
+                border: 1px solid {BORDER};
+                border-radius: 8px;
+            }}
+            QScrollArea#controlScroll > QWidget {{
+                background: {SURFACE};
+            }}
+        """)
+        
+        control_panel = QWidget()
         control_layout = QVBoxLayout(control_panel)
         control_layout.setSpacing(12)
         control_layout.setContentsMargins(12, 12, 12, 12)
@@ -1976,6 +2215,33 @@ class PostProductionWidget(QWidget):
         self.sub_check.toggled.connect(self.mark_post_output_dirty)
         sub_layout.addWidget(self.sub_check)
         
+        # Subtitle mask styling
+        self.sub_mask_style_combo = QComboBox()
+        self.sub_mask_style_combo.addItems(["Mờ (Blur)", "Đơn sắc (Solid)", "Mảnh ghép (Mosaic)"])
+        self.sub_mask_style_combo.currentIndexChanged.connect(self.on_sub_mask_settings_changed)
+        
+        style_layout = QHBoxLayout()
+        style_layout.addWidget(QLabel("Kiểu che:"))
+        style_layout.addWidget(self.sub_mask_style_combo, 1)
+        sub_layout.addLayout(style_layout)
+        
+        # Color palette
+        color_layout = QHBoxLayout()
+        color_layout.addWidget(QLabel("Bảng màu:"))
+        self.sub_mask_color_picker_layout = self.create_color_palette(self.on_sub_mask_color_selected)
+        color_layout.addLayout(self.sub_mask_color_picker_layout)
+        sub_layout.addLayout(color_layout)
+        
+        # Transparency slider
+        alpha_layout = QHBoxLayout()
+        alpha_layout.addWidget(QLabel("Độ mờ đục:"))
+        self.sub_mask_alpha_slider = QSlider(Qt.Horizontal)
+        self.sub_mask_alpha_slider.setRange(0, 255)
+        self.sub_mask_alpha_slider.setValue(150)
+        self.sub_mask_alpha_slider.valueChanged.connect(self.on_sub_mask_settings_changed)
+        alpha_layout.addWidget(self.sub_mask_alpha_slider, 1)
+        sub_layout.addLayout(alpha_layout)
+        
         font_layout = QHBoxLayout()
         font_layout.addWidget(QLabel("Kích thước chữ:"))
         self.font_size_spin = QDoubleSpinBox()
@@ -2012,14 +2278,45 @@ class PostProductionWidget(QWidget):
 
         # Extra blur regions
         blur_group = QGroupBox("Vùng Blur tùy ý")
-        blur_layout = QHBoxLayout(blur_group)
+        blur_layout = QVBoxLayout(blur_group)
         blur_layout.setSpacing(8)
+        
+        btn_row = QHBoxLayout()
         self.add_blur_btn = QPushButton("Thêm vùng Blur")
         self.add_blur_btn.clicked.connect(self.on_add_blur_rect)
-        blur_layout.addWidget(self.add_blur_btn, 1)
+        btn_row.addWidget(self.add_blur_btn, 1)
         self.remove_extra_btn = QPushButton("Xóa vùng đang chọn")
         self.remove_extra_btn.clicked.connect(self.on_remove_active_extra)
-        blur_layout.addWidget(self.remove_extra_btn, 1)
+        btn_row.addWidget(self.remove_extra_btn, 1)
+        blur_layout.addLayout(btn_row)
+        
+        # Style selection
+        self.custom_blur_style_combo = QComboBox()
+        self.custom_blur_style_combo.addItems(["Mờ (Blur)", "Đơn sắc (Solid)", "Mảnh ghép (Mosaic)"])
+        self.custom_blur_style_combo.currentIndexChanged.connect(self.on_custom_blur_settings_changed)
+        
+        style_layout2 = QHBoxLayout()
+        style_layout2.addWidget(QLabel("Phong cách:"))
+        style_layout2.addWidget(self.custom_blur_style_combo, 1)
+        blur_layout.addLayout(style_layout2)
+        
+        # Color palette
+        color_layout2 = QHBoxLayout()
+        color_layout2.addWidget(QLabel("Màu nền:"))
+        self.custom_blur_color_picker_layout = self.create_color_palette(self.on_custom_blur_color_selected)
+        color_layout2.addLayout(self.custom_blur_color_picker_layout)
+        blur_layout.addLayout(color_layout2)
+        
+        # Transparency slider
+        alpha_layout2 = QHBoxLayout()
+        alpha_layout2.addWidget(QLabel("Độ mờ đục:"))
+        self.custom_blur_alpha_slider = QSlider(Qt.Horizontal)
+        self.custom_blur_alpha_slider.setRange(0, 255)
+        self.custom_blur_alpha_slider.setValue(140)
+        self.custom_blur_alpha_slider.valueChanged.connect(self.on_custom_blur_settings_changed)
+        alpha_layout2.addWidget(self.custom_blur_alpha_slider, 1)
+        blur_layout.addLayout(alpha_layout2)
+        
         control_layout.addWidget(blur_group)
 
         # Custom text
@@ -2077,7 +2374,8 @@ class PostProductionWidget(QWidget):
         btn_row.addWidget(self.close_btn, 1)
         
         control_layout.addLayout(btn_row)
-        main_layout.addWidget(control_panel, 2)
+        scroll_area.setWidget(control_panel)
+        main_layout.addWidget(scroll_area, 2)
 
     def _return_to_main_tab(self):
         if hasattr(self, "player_widget"):
@@ -2104,16 +2402,119 @@ class PostProductionWidget(QWidget):
         self.canvas.update()
         self.mark_post_output_dirty()
 
+    def mark_post_output_ready(self):
+        self._post_output_ready = True
+
     def mark_post_output_dirty(self, *_args):
         self._post_output_ready = False
 
+    def create_color_palette(self, on_color_selected_callback) -> QHBoxLayout:
+        palette_layout = QHBoxLayout()
+        palette_layout.setSpacing(6)
+        
+        colors = [
+            ("#000000", "Đen"),
+            ("#0d1320", "Xanh đen"),
+            ("#222222", "Xám tối"),
+            ("#ffffff", "Trắng"),
+            ("#1e3a8a", "Xanh lam"),
+            ("#065f46", "Xanh lục"),
+            ("#991b1b", "Đỏ"),
+        ]
+        
+        for hex_code, name in colors:
+            btn = QPushButton()
+            btn.setFixedSize(22, 22)
+            btn.setToolTip(name)
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {hex_code};
+                    border: 2px solid #202944;
+                    border-radius: 11px;
+                }}
+                QPushButton:hover {{
+                    border-color: #a100ff;
+                }}
+            """)
+            btn.clicked.connect(lambda checked=False, h=hex_code: on_color_selected_callback(QColor(h)))
+            palette_layout.addWidget(btn)
+            
+        custom_btn = QPushButton("...")
+        custom_btn.setFixedSize(26, 22)
+        custom_btn.setToolTip("Màu khác...")
+        custom_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #201b4a;
+                color: {TEXT};
+                border: 1px solid #31235f;
+                border-radius: 4px;
+                font-size: 11px;
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: #a100ff;
+            }}
+        """)
+        def choose_custom():
+            from PySide6.QtWidgets import QColorDialog
+            color = QColorDialog.getColor(QColor(0,0,0,150), self, "Chọn màu")
+            if color.isValid():
+                on_color_selected_callback(color)
+                
+        custom_btn.clicked.connect(choose_custom)
+        palette_layout.addWidget(custom_btn)
+        palette_layout.addStretch()
+        
+        return palette_layout
+
+    def on_sub_mask_color_selected(self, color: QColor):
+        self.canvas.mask_color = color
+        self.canvas.update()
+        self.mark_post_output_dirty()
+        if hasattr(self, 'player_widget') and self.player_widget.overlay:
+            self.player_widget.overlay.update()
+
+    def on_sub_mask_settings_changed(self):
+        style_map = {0: "blur", 1: "solid", 2: "mosaic"}
+        self.canvas.mask_style = style_map.get(self.sub_mask_style_combo.currentIndex(), "blur")
+        self.canvas.mask_alpha = self.sub_mask_alpha_slider.value()
+        self.canvas.update()
+        self.mark_post_output_dirty()
+        if hasattr(self, 'player_widget') and self.player_widget.overlay:
+            self.player_widget.overlay.update()
+
+    def on_custom_blur_color_selected(self, color: QColor):
+        self.canvas.blur_color = color
+        self.canvas.update()
+        self.mark_post_output_dirty()
+        if hasattr(self, 'player_widget') and self.player_widget.overlay:
+            self.player_widget.overlay.update()
+
+    def on_custom_blur_settings_changed(self):
+        style_map = {0: "blur", 1: "solid", 2: "mosaic"}
+        self.canvas.blur_style = style_map.get(self.custom_blur_style_combo.currentIndex(), "blur")
+        self.canvas.blur_alpha = self.custom_blur_alpha_slider.value()
+        self.canvas.update()
+        self.mark_post_output_dirty()
+        if hasattr(self, 'player_widget') and self.player_widget.overlay:
+            self.player_widget.overlay.update()
+
     def current_post_design(self) -> PostDesign:
+        def qcolor_to_hex(c):
+            return f"0x{c.red():02x}{c.green():02x}{c.blue():02x}"
+            
         return PostDesign(
             blur_rects=[
                 DesignRect(rect.x(), rect.y(), rect.width(), rect.height())
                 for rect in self.canvas.extra_blur_rects
             ],
             texts=list(self.canvas.text_items),
+            mask_style=getattr(self.canvas, "mask_style", "blur"),
+            mask_color=qcolor_to_hex(getattr(self.canvas, "mask_color", QColor(0, 0, 0))),
+            mask_alpha=float(getattr(self.canvas, "mask_alpha", 150) / 255.0),
+            blur_style=getattr(self.canvas, "blur_style", "blur"),
+            blur_color=qcolor_to_hex(getattr(self.canvas, "blur_color", QColor(0, 0, 0))),
+            blur_alpha=float(getattr(self.canvas, "blur_alpha", 140) / 255.0),
         )
         
     def on_choose_logo(self):
@@ -2352,22 +2753,38 @@ class PostProductionWidget(QWidget):
             last_v_stream = "0:v"
             has_video_filters = False
             
+            design = self.current_post_design()
+            
             if self.mask_check.isChecked():
                 mw = self.canvas.mask_rect
                 mw_val = max(1, int(mw.width() * self.video_width / cw))
                 mh_val = max(1, int(mw.height() * self.video_height / ch))
                 mx = max(0, min(self.video_width - mw_val, int(mw.x() * self.video_width / cw)))
                 my = max(0, min(self.video_height - mh_val, int(mw.y() * self.video_height / ch)))
-                radius = max(8, min(32, mw_val // 5, mh_val // 3))
+                
+                style = design.mask_style
+                color = design.mask_color
+                alpha = design.mask_alpha
+                
+                if style == "solid":
+                    mask_chain = f"[v_crop]crop=w={mw_val}:h={mh_val}:x={mx}:y={my},drawbox=color={color}@{alpha}:t=fill[v_blurred]"
+                elif style == "mosaic":
+                    mask_chain = (
+                        f"[v_crop]crop=w={mw_val}:h={mh_val}:x={mx}:y={my},"
+                        f"scale=w='max(4,iw/16)':h='max(4,ih/16)',scale=w={mw_val}:h={mh_val}:flags=neighbor,"
+                        f"drawbox=color={color}@{alpha}:t=fill[v_blurred]"
+                    )
+                else: # "blur"
+                    radius = max(8, min(32, mw_val // 5, mh_val // 3))
+                    mask_chain = f"[v_crop]crop=w={mw_val}:h={mh_val}:x={mx}:y={my},boxblur={radius}:12,drawbox=color={color}@{alpha}:t=fill[v_blurred]"
+
                 video_filters.append(
                     f"[{last_v_stream}]split[v_base][v_crop];"
-                    f"[v_crop]crop=w={mw_val}:h={mh_val}:x={mx}:y={my},boxblur={radius}:12,drawbox=color=black@0.62:t=fill[v_blurred];"
+                    f"{mask_chain};"
                     f"[v_base][v_blurred]overlay=x={mx}:y={my}[v_mask]"
                 )
                 last_v_stream = "v_mask"
                 has_video_filters = True
-
-            design = self.current_post_design()
             blur_filters, last_v_stream = build_extra_blur_filters(
                 design=design,
                 input_stream=last_v_stream,

@@ -46,6 +46,7 @@ class GuiStateTest(unittest.TestCase):
             tts_voice="diem_trinh",
             device="cuda",
             enable_ocr=True,
+            force_long_video=True,
             keep_source_audio=True,
             auto_silence=True,
             auto_ducking=True,
@@ -60,6 +61,7 @@ class GuiStateTest(unittest.TestCase):
         self.assertEqual(request.rvc_device, "cuda:0")
         self.assertEqual(request.asr_compute_type, "int8_float16")
         self.assertTrue(request.enable_ocr)
+        self.assertTrue(request.force_long_video)
         self.assertTrue(request.keep_source_audio)
         self.assertTrue(request.auto_silence)
         self.assertTrue(request.auto_ducking)

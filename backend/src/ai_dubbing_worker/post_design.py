@@ -23,6 +23,13 @@ class PostText:
 class PostDesign:
     blur_rects: list[DesignRect] = field(default_factory=list)
     texts: list[PostText] = field(default_factory=list)
+    mask_style: str = "blur"
+    mask_color: str = "0x000000"
+    mask_alpha: float = 0.62
+    blur_style: str = "blur"
+    blur_color: str = "0x000000"
+    blur_alpha: float = 0.55
+
 
 
 def _scale_rect(rect: DesignRect, canvas_size: tuple[int, int], video_size: tuple[int, int]) -> DesignRect:
@@ -58,13 +65,36 @@ def build_extra_blur_filters(
     last_stream = input_stream
     for index, rect in enumerate(design.blur_rects):
         scaled = _scale_rect(rect, canvas_size, video_size)
-        radius = max(8, min(36, scaled.width // 5, scaled.height // 3))
         crop_label = f"blur_extra_{index}"
         output_label = f"v_blur_extra_{index}"
+        
+        style = design.blur_style
+        color = design.blur_color
+        alpha = design.blur_alpha
+        
+        if style == "solid":
+            # Solid color (no boxblur)
+            filter_chain = (
+                f"[crop_extra_{index}]crop=w={scaled.width}:h={scaled.height}:x={scaled.x}:y={scaled.y},"
+                f"drawbox=color={color}@{alpha}:t=fill[{crop_label}]"
+            )
+        elif style == "mosaic":
+            # Pixelate using scale filters (nearest neighbor)
+            filter_chain = (
+                f"[crop_extra_{index}]crop=w={scaled.width}:h={scaled.height}:x={scaled.x}:y={scaled.y},"
+                f"scale=w='max(4,iw/16)':h='max(4,ih/16)',scale=w={scaled.width}:h={scaled.height}:flags=neighbor,"
+                f"drawbox=color={color}@{alpha}:t=fill[{crop_label}]"
+            )
+        else: # "blur"
+            radius = max(8, min(36, scaled.width // 5, scaled.height // 3))
+            filter_chain = (
+                f"[crop_extra_{index}]crop=w={scaled.width}:h={scaled.height}:x={scaled.x}:y={scaled.y},"
+                f"boxblur={radius}:12,drawbox=color={color}@{alpha}:t=fill[{crop_label}]"
+            )
+
         filters.append(
             f"[{last_stream}]split[base_extra_{index}][crop_extra_{index}];"
-            f"[crop_extra_{index}]crop=w={scaled.width}:h={scaled.height}:x={scaled.x}:y={scaled.y},"
-            f"boxblur={radius}:12,drawbox=color=black@0.55:t=fill[{crop_label}];"
+            f"{filter_chain};"
             f"[base_extra_{index}][{crop_label}]overlay=x={scaled.x}:y={scaled.y}[{output_label}]"
         )
         last_stream = output_label

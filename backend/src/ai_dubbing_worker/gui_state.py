@@ -28,6 +28,7 @@ class GuiOptions:
     tts_voice: str
     device: str
     enable_ocr: bool = False
+    force_long_video: bool = False
     keep_source_audio: bool = False
     auto_silence: bool = False
     auto_ducking: bool = False
@@ -76,6 +77,7 @@ def build_dubbing_request(options: GuiOptions, project_root: Path) -> DubbingReq
         rvc_voice=options.rvc_voice,
         enable_ocr=options.enable_ocr,
         output_folder=options.output_folder,
+        force_long_video=options.force_long_video,
         tts_voice=options.tts_voice,
         tts_device=device,
         asr_device=device,
