@@ -2,6 +2,8 @@
 
 Local Python desktop tool for turning Chinese videos into Vietnamese dubbed videos.
 
+![AI Dubbing Local UI Screenshot](docs/screenshot.png)
+
 The app uses a Python Qt GUI instead of Tauri. The customer build is a per-user
 Windows online installer: no Node, no Rust, no administrator permission, and no shortcuts.
 
@@ -32,26 +34,48 @@ cache/            generated per-job intermediate files
 output/           final rendered videos
 ```
 
-## Setup
+## Setup & Restore Project
 
+Follow these steps to restore and set up the project after cloning it from GitHub:
+
+### 1. Initialize Submodules
+Initialize the submodules required by the project:
+```bash
+git submodule update --init --recursive
+```
+
+### 2. Set Up Virtual Environment & Dependencies
+You can use the provided `Makefile` to automatically set up the virtual environment `.venv` and install all required Python packages:
+```bash
+make setup
+```
+
+Alternatively, run the setup manually:
 ```bash
 python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r backend/requirements-kokoro.txt
 ```
 
-The primary GUI uses PySide6/Qt. A Tkinter fallback still exists for emergency use with `AI_DUBBING_GUI=tk`, but the customer-facing app should use the Qt GUI.
-
-On Ubuntu/Linux dev machines, Qt may also need:
-
+On Ubuntu/Linux dev machines, Qt may also need system dependencies (and `ffmpeg` is required for media processing):
 ```bash
-sudo apt install libxcb-cursor0
+sudo apt install libxcb-cursor0 ffmpeg -y
 ```
 
-Or:
-
+### 3. Clone Kokoro-Vietnamese (If Submodule is Empty)
+If the `Kokoro-Vietnamese-main` folder is empty after updating submodules, clone it manually into the project root:
 ```bash
-make setup
+git clone https://github.com/asAlternative/Kokoro-Vietnamese Kokoro-Vietnamese-main
 ```
+
+### 4. Download External AI Models (Not tracked by Git)
+Since some model weights are large, they are not tracked by Git (except the RVC models, which are now tracked inside the `RVC/` directory). You need to download them manually:
+* **Kokoro Vietnamese weights**:
+  * Download [vietnamese_g2p.pt](https://huggingface.co/asAlternative/Kokoro-Vietnamese/resolve/main/vietnamese_g2p.pt) and place it under `models/kokoro_vi/`
+  * Download [kokoro-v0_19.pth](https://huggingface.co/hexgrad/Kokoro-82M/resolve/main/kokoro-v0_19.pth) and place it under `models/kokoro_vi/`
+* **Faster-Whisper weights**:
+  * These are automatically downloaded to your local cache when running the app for the first time, or you can place them under `models/whisper/`.
+
+---
 
 ## Run GUI
 

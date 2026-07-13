@@ -19,5 +19,6 @@ bin/*
 !bin/README.md
 Kokoro-Vietnamese-main/
 tools/Retrieval-based-Voice-Conversion-WebUI/
-RVC/*
-!RVC/.gitkeep
+# Allow RVC models to be tracked and pushed
+# RVC/*
+# !RVC/.gitkeep
